@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PatchLab overzicht</title>
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PatchLab">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#14171c;--mute:#5b6472;--line:#d9dde3;--accent:#ff8a1f}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a20;--text:#eceef2;--mute:#9aa3b1;--line:#262b33}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{max-width:760px;margin:0 auto;padding:14px 12px 40px}
+header h1{font-size:22px;margin:6px 0 2px}
+header .sub{color:var(--mute);font-size:14px}
+.kind{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#fff;background:var(--accent);border-radius:999px;padding:2px 9px;margin-bottom:6px}
+section.blk{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden}
+section.blk>h2{font-size:14px;margin:0;padding:9px 12px;border-bottom:1px solid var(--line);border-left:6px solid var(--c,var(--accent));display:flex;justify-content:space-between;gap:8px}
+section.blk>h2 small{color:var(--mute);font-weight:400}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;padding:10px 12px;font-size:15px}
+.kv dt{color:var(--mute)}.kv dd{margin:0;word-break:break-word}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font-size:12px;color:var(--mute);text-align:left;font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
+tr:last-child td{border-bottom:0}
+.chip{display:inline-block;min-width:1.3em;text-align:center;border-radius:5px;padding:0 6px;color:#fff;font-weight:700;font-size:13px;background:var(--cc,#64748b);text-shadow:0 0 2px rgba(0,0,0,.45)}
+.note{padding:9px 12px;font-size:14px;color:var(--mute)}
+.warn{background:#fff3cd;color:#5c4400;border-radius:10px;padding:10px 12px;margin:12px 0;font-size:14px}
+@media(prefers-color-scheme:dark){.warn{background:#3a2f0b;color:#f1dba0}}
+footer{color:var(--mute);font-size:12.5px;margin-top:18px;line-height:1.5}
+footer b{color:var(--text)}
+.ok{color:#15803d}.no{color:#b45309}
+@media print{body{background:#fff}section.blk{break-inside:avoid}.noprint{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header><div id="kind"></div><h1 id="title">PatchLab</h1><div class="sub" id="sub"></div></header>
+<div id="content"></div>
+<footer id="foot"></footer>
+</main>
+<script>
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id);
+const nl=(navigator.language||'nl').toLowerCase().startsWith('nl');
+let lang=nl?'nl':'en';
+const T={
+ nl:{app:'PatchLab overzicht',none:'Scan een PatchLab-QR',noneText:'Deze pagina toont de gegevens die in een PatchLab-QR zitten. Open hem één keer met internet en zet hem op het beginscherm: daarna werkt hij ook zonder internet. De gegevens zitten in de QR zelf en worden nergens naartoe gestuurd.',
+  bad:'Deze QR is onvolledig of beschadigd',badText:'De gegevens in de link konden niet gelezen worden. Scan de QR opnieuw, en scan bij meerdere delen alle delen.',
+  made:'Gemaakt',off:'Bewaard voor gebruik zonder internet',notOff:'Nog niet bewaard voor gebruik zonder internet',offHint:'Open deze pagina één keer met internet en laat hem even staan.',
+  install:'Zet op beginscherm: tik op het deel-icoon (vierkantje met pijl) en kies “Zet op beginscherm”.',privacy:'De gegevens op deze pagina komen alleen uit de QR en gaan nergens naartoe.',
+  part:'Deel',partWarn:'Dit is maar een deel van het overzicht. Scan ook de andere delen.',unknown:'Onbekende versie van de QR. Werk deze pagina bij door hem met internet te openen.',
+  kinds:{db:'DB',node:'Node',sw:'Switch',show:'Show'}},
+ en:{app:'PatchLab overview',none:'Scan a PatchLab QR',noneText:'This page shows the data that is inside a PatchLab QR. Open it once with internet and add it to the home screen: after that it also works without internet. The data is in the QR itself and is not sent anywhere.',
+  bad:'This QR is incomplete or damaged',badText:'The data in the link could not be read. Scan the QR again, and scan all parts if there are several.',
+  made:'Made',off:'Saved for use without internet',notOff:'Not yet saved for use without internet',offHint:'Open this page once with internet and leave it open for a moment.',
+  install:'Add to home screen: tap the share icon (square with arrow) and choose “Add to Home Screen”.',privacy:'The data on this page comes only from the QR and is not sent anywhere.',
+  part:'Part',partWarn:'This is only a part of the overview. Scan the other parts too.',unknown:'Unknown version of the QR. Update this page by opening it with internet.',
+  kinds:{db:'DB',node:'Node',sw:'Switch',show:'Show'}}
+};
+const tr=k=>T[lang][k];
+// ---- raw deflate (RFC 1951) in a few lines, for phones without DecompressionStream ----
+const LB=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258],LE=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+const DB=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577],DE=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+const CLO=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+function inflate(src){
+ let pos=0,bitBuf=0,bitCnt=0;const out=[];
+ const bits=n=>{let v=0;for(let i=0;i<n;i++){if(!bitCnt){if(pos>=src.length)throw new Error('eof');bitBuf=src[pos++];bitCnt=8}v|=(bitBuf&1)<<i;bitBuf>>=1;bitCnt--}return v};
+ const mk=lens=>{const count=new Array(16).fill(0),sym=[],offs=new Array(16).fill(0);for(const l of lens)count[l]++;count[0]=0;for(let i=1;i<15;i++)offs[i+1]=offs[i]+count[i];lens.forEach((l,s)=>{if(l)sym[offs[l]++]=s});return{count,sym}};
+ const dec=h=>{let code=0,first=0,index=0;for(let len=1;len<=15;len++){code|=bits(1);const c=h.count[len];if(code-c<first)return h.sym[index+(code-first)];index+=c;first+=c;first<<=1;code<<=1}throw new Error('code')};
+ const fixL=mk([...Array(144).fill(8),...Array(112).fill(9),...Array(24).fill(7),...Array(8).fill(8)]),fixD=mk(Array(30).fill(5));
+ const codes=(lc,dc)=>{for(;;){const s=dec(lc);if(s<256)out.push(s);else if(s===256)return;else{const i=s-257;if(i>28)throw new Error('len');const len=LB[i]+bits(LE[i]),di=dec(dc);if(di>29)throw new Error('dist');const d=DB[di]+bits(DE[di]);if(d>out.length)throw new Error('far');for(let k=0;k<len;k++)out.push(out[out.length-d])}}};
+ let last;
+ do{last=bits(1);const type=bits(2);
+  if(type===0){bitCnt=0;if(pos+4>src.length)throw new Error('eof');const len=src[pos]|(src[pos+1]<<8);pos+=4;if(pos+len>src.length)throw new Error('eof');for(let i=0;i<len;i++)out.push(src[pos++])}
+  else if(type===1)codes(fixL,fixD);
+  else if(type===2){const nl_=bits(5)+257,nd=bits(5)+1,nc=bits(4)+4,lens=new Array(19).fill(0);for(let i=0;i<nc;i++)lens[CLO[i]]=bits(3);const lc=mk(lens),all=[];
+   while(all.length<nl_+nd){const s=dec(lc);if(s<16)all.push(s);else{let rep,v=0;if(s===16){if(!all.length)throw new Error('rep');v=all[all.length-1];rep=3+bits(2)}else if(s===17)rep=3+bits(3);else rep=11+bits(7);for(let k=0;k<rep;k++)all.push(v)}}
+   codes(mk(all.slice(0,nl_)),mk(all.slice(nl_)))}
+  else throw new Error('type')
+ }while(!last);
+ return new Uint8Array(out);
+}
+const unb64=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u};
+async function unpack(b64){
+ const bytes=unb64(b64);let raw;
+ if(typeof DecompressionStream==='function'){try{raw=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())}catch(e){raw=null}}
+ if(!raw)raw=inflate(bytes);
+ return JSON.parse(new TextDecoder().decode(raw));
+}
+// ---- drawing: everything from the QR goes in as plain text (never as HTML) ----
+const colorOk=c=>typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c)?c:null;
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e};
+function cell(td,v){
+ if(Array.isArray(v)){const c=colorOk(v[1]);const s=el('span','chip',v[0]);if(c)s.style.setProperty('--cc',c);td.appendChild(s)}
+ else td.textContent=v==null?'':String(v);
+}
+function block(b){
+ const s=el('section','blk'),h=el('h2');h.appendChild(el('span',null,b.h||''));if(b.n!=null)h.appendChild(el('small',null,b.n));
+ const c=colorOk(b.c);if(c)s.style.setProperty('--c',c);s.appendChild(h);
+ if(Array.isArray(b.kv)){const dl=el('dl','kv');for(const [k,v] of b.kv){dl.appendChild(el('dt',null,k));const dd=el('dd');cell(dd,v);dl.appendChild(dd)}s.appendChild(dl)}
+ if(Array.isArray(b.rows)&&b.rows.length){const t=el('table'),head=Array.isArray(b.head)?b.head:null;
+  if(head){const tr=el('tr');for(const x of head)tr.appendChild(el('th',null,x));t.appendChild(el('thead')).appendChild(tr)}
+  const tb=el('tbody');for(const r of b.rows){const tr=el('tr');for(const v of (Array.isArray(r)?r:[r])){const td=el('td');cell(td,v);tr.appendChild(td)}tb.appendChild(tr)}t.appendChild(tb);s.appendChild(t)}
+ if(b.note)s.appendChild(el('div','note',b.note));
+ return s;
+}
+function show(d){
+ if(d.lang==='nl'||d.lang==='en')lang=d.lang;
+ $('kind').replaceChildren(el('span','kind',(T[lang].kinds[d.k]||d.k||'')));
+ $('title').textContent=d.t||tr('app');$('sub').textContent=d.sub||'';document.title=(d.t?d.t+' · ':'')+tr('app');
+ const c=$('content');c.replaceChildren();
+ if(d.p&&d.p[1]>1)c.appendChild(el('div','warn',tr('part')+' '+d.p[0]+'/'+d.p[1]+' — '+tr('partWarn')));
+ for(const b of (Array.isArray(d.b)?d.b:[]))c.appendChild(block(b));
+}
+function home(){
+ $('kind').replaceChildren();$('title').textContent=tr('none');$('sub').textContent='';
+ $('content').replaceChildren(el('div','warn',tr('noneText')));
+}
+function bad(){
+ $('kind').replaceChildren();$('title').textContent=tr('bad');$('sub').textContent='';$('content').replaceChildren(el('div','warn',tr('badText')));
+}
+async function footer(d){
+ const f=$('foot');f.replaceChildren();
+ if(d&&d.d)f.appendChild(el('div',null,tr('made')+': '+d.d));
+ f.appendChild(el('div',null,tr('privacy')));
+ const st=el('div');f.appendChild(st);
+ let cached=false;try{cached=!!(window.caches&&await caches.match('index.html',{ignoreSearch:true}))}catch(e){}
+ const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+ const b=el('b',cached?'ok':'no',cached?'✓ '+tr('off'):'• '+tr('notOff'));st.appendChild(b);
+ if(!cached)st.appendChild(el('div',null,tr('offHint')));
+ if(!standalone)f.appendChild(el('div','noprint',tr('install')));
+}
+async function main(){
+ const h=location.hash.replace(/^#/,'');let d=null;
+ if(!h){home()}
+ else{
+  const m=/^(\d+)\.([A-Za-z0-9_-]+)$/.exec(h);
+  if(!m)bad();
+  else if(m[1]!=='1'){$('title').textContent=tr('bad');$('content').replaceChildren(el('div','warn',tr('unknown')))}
+  else{try{d=await unpack(m[2]);show(d)}catch(e){bad()}}
+ }
+ footer(d);
+}
+addEventListener('hashchange',()=>location.reload());
+main();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').then(()=>setTimeout(()=>footer(null).then(()=>{}),1500)).catch(()=>{});
+window.__pl={inflate,unpack};
+})();
+</script>
+</body>
+</html>

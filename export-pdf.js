@@ -573,11 +573,15 @@
   // QR codes with the whole DB (and, on the first DB, the whole system) as plain text, in numbered parts
   function buildQr(M, dc, L, n, o){
     const Q = window.QrInfo; if(!Q) return '';
-    const sets = [{ name:dc, text:Q.dbText(dc) }];
-    if(o.system !== false && App().sortedDims()[0] === dc) sets.push({ name:'System', text:Q.sysText() });
-    const cells = sets.flatMap(st => Q.parts(st.name, st.text, 700).map((p, i, a) => `<figure class="qrf"><div class="qrb">${Q.svg(p)}</div><figcaption><b>${esc(st.name)}</b>${a.length > 1 ? ` ${i + 1}/${a.length}` : ''}</figcaption></figure>`));
+    const fig = (name, sub, text) => `<figure class="qrf"><div class="qrb">${Q.svg(text)}</div><figcaption><b>${esc(name)}</b>${sub ? ` ${esc(sub)}` : ''}</figcaption></figure>`;
+    // one QR per DB / the show / node / switch that opens a page; too much for one QR: the old text in numbered parts
+    const one = (name, r, textFn) => r && r.fits && !r.empty ? [fig(name, '', r.link)] : (r && r.empty ? [] : Q.parts(name, textFn(), 700).map((p, i, a) => fig(name, a.length > 1 ? `${i + 1}/${a.length}` : '', p)));
+    const cells = [...one(dc, Q.dbLink(dc), () => Q.dbText(dc))];
+    if(o.system !== false && App().sortedDims()[0] === dc) cells.push(...one('System', Q.showLink(), () => Q.sysText()));
+    for(const x of Q.nodeLinks(dc)) if(x.fits && !x.empty) cells.push(fig(x.label, x.ip, x.link));
+    for(const x of Q.switchLinks(dc)) if(x.fits && !x.empty) cells.push(fig(x.label, x.ip, x.link));
     if(!cells.length) return '';
-    return `<div class="section">${h3(n, 'QR codes', 'scan to read the whole DB')}<div class="qrgrid">${cells.join('')}</div></div>`;
+    return `<div class="section">${h3(n, 'QR codes', 'scan: a page with the overview')}<div class="qrgrid">${cells.join('')}</div></div>`;
   }
 
   const h3 = (n, title, small='') => `<h3><span><span class="n">${n}</span>${esc(title)}</span>${small?`<small>${small}</small>`:''}</h3>`;

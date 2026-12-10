@@ -58,7 +58,9 @@ function dimColor(dc){
 }
 // A DB that is also the FOH (front of house) says so in its name: "DB03 · FOH". Only the label changes, the id stays DB03 (plan.foh in its network plan).
 function isFohToo(dc){ return dc !== 'FOH' && !!MODEL.networkDevices?.dimCityPlans?.[dc]?.foh; }
-function dimLabel(dc){ return isFohToo(dc) ? `${dc} · FOH` : String(dc); }
+// A DB can also carry a name for where it is ("Mainstage"): "DB01 · Mainstage", or "DB03 · FOH · Mainstage". Stored in its network plan (plan.name).
+function dimName(dc){ return String(MODEL.networkDevices?.dimCityPlans?.[dc]?.name || '').trim(); }
+function dimLabel(dc){ return [String(dc), isFohToo(dc) ? 'FOH' : '', dimName(dc)].filter(Boolean).join(' · '); }
 window.DimLabel = dimLabel;
 function colorSwatchesHtml(active){
   return DEFAULT_DIM_COLORS.map(c=>`<button class="color-swatch ${safeHex(active)===c?'active':''}" style="background:${c}" data-color="${c}" title="${c}"></button>`).join('') + `<input id="dimCustomColor" type="color" value="${safeHex(active)}" title="Custom color">`;
@@ -1512,7 +1514,7 @@ function renderDimCityDetail(dc){
     crumbs:`<a data-nav-view="HOME">Overview</a>${I('chevronRight',12)}<span>DimCities</span>`,
     title:`<span class="dim-dot" style="width:14px;height:14px;border-radius:4px;background:${color}"></span>${esc(dimLabel(dc))}`,
     sub:`${plural(lks.length,'LK block')} · ${plural(veams.length,'Veam')} · ${plural(uniCount,'universe')} · ${plural(pointCount,'patch point')}`,
-    actions:`<label class="foh-too" title="This DB is also the front of house (FOH): nothing else changes, the name just says so"><input type="checkbox" id="dimFoh" ${dc !== 'FOH' && isFohToo(dc) ? 'checked' : ''} ${dc === 'FOH' ? 'disabled' : ''}> Also FOH</label><button id="dimColorBtn">${I('sliders',15)}Color</button><button data-cmd="addLK">${I('plus',15)}Add LK</button><button data-cmd="stickers" data-arg="${esc(dc)}" title="Print the stickers of this DimCity">${I('grid',15)}Stickers</button><button class="primary" id="dimExport">${I('file',15)}Export ${esc(dc)}</button><button class="danger" id="dimDelete" title="Delete this DB with everything that belongs to it">${I('trash',15)}Delete ${esc(dc)}</button>`
+    actions:`<label class="foh-too" title="This DB is also the front of house (FOH): nothing else changes, the name just says so"><input type="checkbox" id="dimFoh" ${dc !== 'FOH' && isFohToo(dc) ? 'checked' : ''} ${dc === 'FOH' ? 'disabled' : ''}> Also FOH</label><input id="dimName" type="text" maxlength="40" value="${esc(dimName(dc))}" placeholder="Name / location" title="A name for this DB, e.g. where it stands: it is shown next to the DB name everywhere, also on the sheets" style="width:170px"><button id="dimColorBtn">${I('sliders',15)}Color</button><button data-cmd="addLK">${I('plus',15)}Add LK</button><button data-cmd="stickers" data-arg="${esc(dc)}" title="Print the stickers of this DimCity">${I('grid',15)}Stickers</button><button class="primary" id="dimExport">${I('file',15)}Export ${esc(dc)}</button><button class="danger" id="dimDelete" title="Delete this DB with everything that belongs to it">${I('trash',15)}Delete ${esc(dc)}</button>`
   });
 
   const kpis = `<div class="kpis">
@@ -1566,6 +1568,7 @@ function renderDimCityDetail(dc){
   const rerender = ()=> renderDimCityDetail(dc);
   const exp = $('#dimExport'); if(exp) exp.onclick = ()=> window.PdfExport?.open?.({ dcs:[dc] });
   const colorBtn = $('#dimColorBtn'); if(colorBtn) colorBtn.onclick = e=> openDimColorPicker(e.currentTarget, dc);
+  const nameBox = $('#dimName'); if(nameBox) nameBox.onchange = ()=>{ const plan = getDimPlan(dc), v = nameBox.value.replace(/\s+/g, ' ').trim().slice(0, 40); if(v) plan.name = v; else delete plan.name; MODEL.ui.dirty = true; renderAll(); };
   const fohBox = $('#dimFoh'); if(fohBox) fohBox.onchange = ()=>{ const plan = getDimPlan(dc); if(fohBox.checked) plan.foh = true; else delete plan.foh; MODEL.ui.dirty = true; renderAll(); };
   const delBtn = $('#dimDelete'); if(delBtn) delBtn.onclick = () => deleteDimCity(dc);
   root.querySelectorAll('.uni-card[data-uni]').forEach(chip=>{
@@ -2327,6 +2330,7 @@ window.LKApp = {
   effectiveBlockType,
   dimColor,
   dimLabel,
+  dimName,
   isFohToo,
   mergedPortRecord,
   lkAutoLocation,

@@ -1243,6 +1243,11 @@ Elk verzoek wordt een GitHub-issue, zodat je kunt volgen wat ermee gebeurt.`
 // same text is used as the GitHub release body. Keep entries short: one line per change.
 export const CHANGES = [
   {
+    version:'0.23.0', date:'2026-12-10',
+    en:['New: QR codes open a page with the overview of a DB, node, switch or the whole show (choose what goes in), a DB can have a name / location shown next to its name, and fixes to the send order, ETH labels and the PDF node card.'],
+    nl:['Nieuw: QR-codes openen een pagina met het overzicht van een DB, node, switch of de hele show (kies wat erin komt), een DB kan een naam / locatie krijgen die naast de naam staat, en fixes voor de verstuurvolgorde, ETH-labels en de PDF-nodekaart.']
+  },
+  {
     version:'0.22.3', date:'2026-10-16',
     en:['Fixed: every device is read back and checked before its IP address changes, and what did not arrive is sent again (a switch that says ok to the trunk call and does nothing now gets its trunk ports port by port).'],
     nl:['Opgelost: elk apparaat wordt teruggelezen en gecontroleerd voordat zijn IP-adres verandert, en wat niet aankwam wordt opnieuw gestuurd (een switch die ok zegt op de trunkaanroep en niets doet krijgt zijn trunkpoorten nu per poort).']

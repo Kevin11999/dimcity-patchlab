@@ -172,6 +172,19 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
   const local = ip => nets.some(n => ((ip2n(ip) & ip2n(n.netmask)) >>> 0) === ((ip2n(n.address) & ip2n(n.netmask)) >>> 0));
   const out = rec => ({ ...rec.dev, via: [...rec.vias], reach: rec.reach !== false, gone: !!rec.gone, from: rec.from, port: rec.port });
 
+  // the same device (MAC address / serial number) known at another address: an IPv4 address changed by hand. When the old address no
+  // longer answers it is marked gone at once, so the window makes one entry of the two (it keeps its link to the plan); when it still
+  // answers both stay (a node can have an address in more than one network group).
+  const idsOf = d => [d?.mac && !/^(00[:-]?){5}00$/.test(String(d.mac)) ? 'm:' + String(d.mac).toLowerCase().replace(/-/g, ':') : '', d?.serial ? 's:' + String(d.serial).toUpperCase() : ''].filter(Boolean);
+  async function checkTwins(dev){
+    const ids = idsOf(dev); if(!ids.length) return;
+    for(const [ip, r] of [...known]) if(ip !== dev.ip && !r.gone && r.reach !== false && idsOf(r.dev).some(k => ids.includes(k)) && local(ip)){
+      if(await probePort(ip, port, 600)) continue;
+      if(stopped || r.gone) continue;
+      r.gone = true; r.misses = 2; onGone(ip); emitState();
+    }
+  }
+
   // a device that was identified (or, with reach:false, only heard of): remember it and tell the window about what is new
   function remember(dev, via, { reach = true, from, port: fromPort } = {}){
     if(stopped) return;
@@ -182,6 +195,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
     if(from){ rec.from = from; rec.port = fromPort; }
     known.set(dev.ip, rec); st.found = known.size;
     if(!old || wasGone || !hadVia || (from && from !== hadFrom)) onSeen(out(rec));
+    if(!old || wasGone) checkTwins(rec.dev).catch(e => err('twins', e));
     if(ask && reach && (rec.dev.kind === 'gigacore' || rec.dev.kind === 'lumi') && (!old || wasGone)) kickLldp();
     emitState();
   }
@@ -224,7 +238,8 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
     await pool([...known.entries()], 8, async ([ip, rec]) => {
       if(stopped) return;
       if(rec.reach === false){ if(!rec.gone && Date.now() - rec.last > 90000){ rec.gone = true; onGone(ip); } return; }
-      if(await probePort(rec.dev.v6 || ip, port, 800)){ rec.last = Date.now(); rec.misses = 0; if(rec.gone){ rec.gone = false; onSeen(out(rec)); if(ask) kickLldp(); } }
+      // in the own subnet over IPv4: the IPv6 link-local address stays the same when the IPv4 address is changed by hand
+      if(await probePort(local(ip) || !rec.dev.v6 ? ip : rec.dev.v6, port, 800)){ rec.last = Date.now(); rec.misses = 0; if(rec.gone){ rec.gone = false; onSeen(out(rec)); if(ask) kickLldp(); } }
       else if(++rec.misses >= 2 && !rec.gone){ rec.gone = true; onGone(ip); }
     });
   }

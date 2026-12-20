@@ -126,6 +126,7 @@
       if(!l) continue;
       if(g.link) l.link = g.link;
       if(!l.E.size && g.E.size) l.E = g.E; if(!l.NE.size && g.NE.size) l.NE = g.NE;
+      if(l.busy && (g.E.size || g.NE.size)) l.keepEdits = true;          // a read of the new entry that is still running does not wipe what came over
       C.dev.delete(g.ip); C.open.delete(g.ip); changed = true;
     }
     if(changed) C.found = [...C.dev.keys()];
@@ -421,7 +422,8 @@
   async function readDev(d, keepEdits){
     d.busy = true; d.err = ''; d.verified = false;
     try { await load(); const h = transport(d.ip); d.cur = isSw(d) ? await api.gigacoreRead(h) : await api.lumiRead(h);
-      if(!keepEdits){ d.E = new Map(); d.NE = new Map(); d.dev = {}; d.S = new Map(); d.tree = null; }
+      if(!keepEdits && !d.keepEdits){ d.E = new Map(); d.NE = new Map(); d.dev = {}; d.S = new Map(); d.tree = null; }
+      d.keepEdits = false;
       if(isSw(d)){ d.name = d.cur.device?.name || d.name; d.model = d.cur.device?.model || d.model; } else { d.name = d.cur.info?.short_name || d.name; d.longName = d.cur.info?.long_name || ''; d.version = d.cur.version || d.version; }
     } catch(x) { d.cur = null; d.err = String(x.message || x); if(/401/.test(d.err)) d.auth = true; }
     d.busy = false;
@@ -444,14 +446,32 @@
     const next = async () => { if(readRun >= 4 || !readQ.length) return; readRun++; const x = readQ.shift(); try { if(x.kind !== 'unknown' && !x.cur) await readDev(x); } catch {} readRun--; paint(); next(); };
     next();
   }
+  // a scan (not listening) starts a new list: the same MAC address / serial number at a new address takes over the entry it had at the old
+  // one (its link to the plan and what you changed). Found at the old address too later in the same scan: that becomes its own entry.
+  function rekey(d, ip){
+    const from = d.ip; if(from === ip) return;
+    for(const s of [C.open, C.einkOpen]) if(s.has(from)){ s.delete(from); s.add(ip); }
+    if(C.eink.has(from)){ C.eink.set(ip, C.eink.get(from)); C.eink.delete(from); }
+    d.ip = ip;
+  }
+  function scanTwin(f, old){
+    if(!old || old.has(f.ip) || C.dev.has(f.ip)) return null;
+    const ks = idKeys(f); if(!ks.length) return null;
+    const x = [...old.values()].find(x => x.ip !== f.ip && !C.dev.has(x.ip) && !x.busy && x.kind === f.kind && idKeys(x).some(k => ks.includes(k)));
+    if(x){ old.delete(x.ip); rekey(x, f.ip); x.moved = null; x.err = ''; }
+    return x || null;
+  }
   function addFound(f, old){
-    const prev = old?.get(f.ip) || C.dev.get(f.ip);
+    const twin = scanTwin(f, old);
+    const prev = twin || old?.get(f.ip) || C.dev.get(f.ip);
     const d = prev && prev.kind === f.kind ? Object.assign(prev, { name:prev.name || f.name, auth:!!f.auth }) : mk(f);
     const isNew = !C.dev.has(f.ip); C.dev.set(f.ip, d); C.found = [...C.dev.keys()];
     if(f.v6) d.v6 = f.v6; if(f.serial) d.serial = f.serial; if(f.mac) d.mac = d.mac || f.mac; if(f.firmware) d.firmware = f.firmware;
     if(f.via?.length) d.via = [...new Set([...(d.via || []), ...f.via])]; if(f.from){ d.from = f.from; d.fromPort = f.port; }
     d.far = f.reach === false ? (d.far || { mask:DEF_MASK }) : null; d.gone = !!f.gone;          // far: in another IP range, this computer cannot ask it yet
-    mergeTwins(); autoLink(); paint(); devsChanged(); if((isNew || !d.cur) && !d.far && C.dev.get(d.ip) === d) queueRead(d);
+    mergeTwins(); autoLink(); paint(); devsChanged();
+    if(twin && twin === d && d.cur && !d.far && !d.busy) readDev(d, true).then(paint);          // moved: read it at its new address (what you changed here stays)
+    else if((isNew || !d.cur) && !d.far && C.dev.get(d.ip) === d) queueRead(d);
   }
   async function discover(){
     // while the page listens by itself the devices stay (they are tracked live); a scan then only adds to them
@@ -1039,5 +1059,5 @@
     if(!settingsHooked && window.Settings?.onChange){ settingsHooked = true; window.Settings.onChange(() => { refreshNets().then(() => { if(visible()) paint(); }); if(C.watchMode && C.watchMode !== netMode()) restartWatch(); if(visible()) ensureWatch(); else if(!autoOn()) stopWatch(); }); }
     await refreshNets(); paint(); ensureWatch();
   }
-  window.NetConfig = { addSeen, markGone, removeDev, removeGone, mergeTwins, planDiff, canLink, misfit, moveWarnings, addAddresses, fixMoved, fixFar, render, state:C, discover, readDev, opsOf, fillFromPlan, applyBrush, planItems, wantSwitch, wantNode, transport, dev:D, applyDevs, autoLink, real, changeCount, netPending, searchLine, ensureWatch, restartWatch, refreshNets };
+  window.NetConfig = { addSeen, addFound, markGone, removeDev, removeGone, mergeTwins, planDiff, canLink, misfit, moveWarnings, addAddresses, fixMoved, fixFar, render, state:C, discover, readDev, opsOf, fillFromPlan, applyBrush, planItems, wantSwitch, wantNode, transport, dev:D, applyDevs, autoLink, real, changeCount, netPending, searchLine, ensureWatch, restartWatch, refreshNets };
 })();

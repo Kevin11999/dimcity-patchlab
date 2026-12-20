@@ -136,6 +136,11 @@ export function v6Sources(adapterNames, ifaces = os.networkInterfaces(), platfor
   return out;
 }
 
+// the IPv4 addresses a device says it has now (LumiNode: GET /api/network_config → groups[].addresses[].ip "2.164.201.205/8", measured)
+export function addressesIn(data){
+  return [...new Set((JSON.stringify(data ?? null).match(/"ip(?:_address)?"\s*:\s*"\d{1,3}(?:\.\d{1,3}){3}/g) || []).map(x => x.match(/\d{1,3}(?:\.\d{1,3}){3}/)[0]))];
+}
+
 // ---- LLDP: what GET /api/lldp/neighbor says (GigaCore: per port the system name, description, management address, MAC; the LumiNode answers the same path) ----
 const txt = v => (v == null ? '' : String(Array.isArray(v) ? v.join(',') : v));
 export function parseNeighbors(data){
@@ -156,7 +161,7 @@ export function parseNeighbors(data){
 //   onGone(ip)      a device stopped answering
 //   onState(state)  { running, mode, adapters, heard: [adapter names a Luminex answer came in on], answers: { v4, v6 } (Luminex answers received), mdns, sweep: { round, done, total }, found, errors }
 //   mode            luminex = ask the devices (mDNS, Art-Net, LLDP) and only sweep the own /24 while nothing was found · range = only the sweep · both
-export function createWatcher({ getAdapters = async () => [], range = '', mode = 'both', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, v6Of = v6Sources, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
+export function createWatcher({ getAdapters = async () => [], range = '', mode = 'both', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, v6Of = v6Sources, addressesOf = null, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
   const port = useTls ? 443 : 80, creds = { user, pass, https: useTls };
   const ask = mode !== 'range', sweepAll = mode !== 'luminex';
   let nets = [], stopped = true, mdnsSock = null, mdnsListen = false, lldpTimer = null;
@@ -172,16 +177,24 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
   const local = ip => nets.some(n => ((ip2n(ip) & ip2n(n.netmask)) >>> 0) === ((ip2n(n.address) & ip2n(n.netmask)) >>> 0));
   const out = rec => ({ ...rec.dev, via: [...rec.vias], reach: rec.reach !== false, gone: !!rec.gone, from: rec.from, port: rec.port });
 
-  // the same device (MAC address / serial number) known at another address: an IPv4 address changed by hand. When the old address no
-  // longer answers it is marked gone at once, so the window makes one entry of the two (it keeps its link to the plan); when it still
-  // answers both stay (a node can have an address in more than one network group).
+  // the same device (MAC address / serial number) known at another address: an IPv4 address changed by hand (on the device's display,
+  // its web page, Araneo …). Is the old address still one of its addresses? In the own subnet: does it still answer. In another range
+  // (a laptop without an address, 169.254.x): the old address cannot be asked, and the IPv6 link-local address of the device answers for
+  // both, so the device itself is asked which addresses it has now; when that cannot be asked, the newest address it reported wins.
+  // Not one of them any more: the old address is taken out of the list (not only marked gone: the IPv6 heartbeat would bring it back) and
+  // reported gone, so the window makes one entry of the two (it keeps its link to the plan). Still one of them: both stay (a node can
+  // have an address in more than one network group).
+  const askAddresses = addressesOf || (async ({ ip, v6 }) => addressesIn(await luminexHttp({ ip, ...(v6 ? { v6 } : {}), path: '/api/network_config', ...creds, timeoutMs: 2500 })));
   const idsOf = d => [d?.mac && !/^(00[:-]?){5}00$/.test(String(d.mac)) ? 'm:' + String(d.mac).toLowerCase().replace(/-/g, ':') : '', d?.serial ? 's:' + String(d.serial).toUpperCase() : ''].filter(Boolean);
   async function checkTwins(dev){
     const ids = idsOf(dev); if(!ids.length) return;
-    for(const [ip, r] of [...known]) if(ip !== dev.ip && !r.gone && r.reach !== false && idsOf(r.dev).some(k => ids.includes(k)) && local(ip)){
-      if(await probePort(ip, port, 600)) continue;
-      if(stopped || r.gone) continue;
-      r.gone = true; r.misses = 2; onGone(ip); emitState();
+    for(const [ip, r] of [...known]){
+      if(ip === dev.ip || !idsOf(r.dev).some(k => ids.includes(k))) continue;
+      let still = false;
+      if(local(ip) && r.reach !== false) still = await probePort(ip, port, 600);
+      else { let list = null; try { list = await askAddresses({ ip: dev.ip, v6: dev.v6 }); } catch {} still = Array.isArray(list) && list.length > 0 && list.includes(ip); }
+      if(still || stopped || known.get(ip) !== r) continue;
+      known.delete(ip); st.found = known.size; onGone(ip); emitState();
     }
   }
 

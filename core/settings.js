@@ -21,7 +21,7 @@ const DEFAULTS = {
   updates: { repo:'Kevin11999/dimcity-patchlab', token:'', checkOnStart:true },
   library: { checkOnStart:true },    // standaardbibliotheek (Luminex / ELC …) van GitHub bijwerken
   network: {
-    auto: false,                     // false = zoeken als je op Ontdekken drukt; true = apparaten vanzelf zien (welk IP ze ook hebben)
+    mode: 'luminex',                 // luminex = apparaten vragen (Art-Net, mDNS, LLDP), IP-scan alleen als terugval · range = alleen het IP-bereik scannen · both
     adapters: {},                    // aangevinkte netwerkadapters per id (MAC-adres): true / false; ontbreekt = ethernet aan, de rest uit
     range: ''                        // eigen zoekbereik; leeg = de netwerken van de aangevinkte adapters
   }
@@ -86,16 +86,26 @@ function open(section = 'general'){
   const sw = (name, on, label, hint='') => `<label class="rb-row"><span>${label}${hint ? `<span class="hint" style="display:block;margin:2px 0 0">${hint}</span>` : ''}</span><span class="switch"><input type="checkbox" data-sw="${name}" ${on ? 'checked' : ''}><span></span></span></label>`;
   let nets = null;                                    // the network adapters of this computer (null = not asked yet)
   const loadNets = async () => { try { nets = window.app?.netAdapters ? await window.app.netAdapters() : []; } catch { nets = []; } };
+  let fw = null, fwBusy = false;                      // the Windows Firewall rules of this app (null = not asked yet)
+  const loadFw = async () => { try { fw = window.app?.netFirewall ? await window.app.netFirewall() : { applies:false }; } catch { fw = { applies:false }; } };
   const sections = {
     network: () => {
-      const n = S.network, kinds = { ethernet:'Ethernet', wifi:'Wi-Fi', virtual:tt('Virtual / VPN', 'Virtueel / VPN'), other:tt('Other', 'Overig') }, color = { ethernet:'#35c47c', wifi:'#4ea8ff' };
-      const rows = (nets || []).map(a => `<label class="rb-row"><span><b>${esc(a.label !== a.name ? `${a.label} (${a.name})` : a.name)}</b> <span class="fent-chip" style="--c:${color[a.kind] || '#94a3b8'}">${kinds[a.kind] || a.kind}</span><span class="hint" style="display:block;margin:2px 0 0">${a.addresses.map(x => `${esc(x.address)}/${x.prefix}`).join(' · ')}${a.addresses.some(x => x.linkLocal) ? ' · ' + tt('self-assigned address (no DHCP)', 'zelf toegekend adres (geen DHCP)') : ''}</span></span><span class="switch"><input type="checkbox" data-adapter="${esc(a.id)}" ${a.on ? 'checked' : ''}><span></span></span></label>`).join('');
+      const n = S.network, heard = new Set(window.NetConfig?.state?.watchState?.heard || []), kinds = { ethernet:'Ethernet', wifi:'Wi-Fi', virtual:tt('Virtual / VPN', 'Virtueel / VPN'), other:tt('Other', 'Overig') }, color = { ethernet:'#35c47c', wifi:'#4ea8ff' };
+      const rows = (nets || []).map(a => `<label class="rb-row"><span><b>${esc(a.label !== a.name ? `${a.label} (${a.name})` : a.name)}</b> <span class="fent-chip" style="--c:${color[a.kind] || '#94a3b8'}">${kinds[a.kind] || a.kind}</span>${heard.has(a.name) ? ` <span class="fent-chip" style="--c:#f2b33d" title="${tt('A Luminex device answered on this adapter', 'Een Luminex-apparaat antwoordde op deze adapter')}">${tt('Luminex answers', 'Luminex-antwoorden')}</span>` : ''}<span class="hint" style="display:block;margin:2px 0 0">${a.addresses.map(x => `${esc(x.address)}/${x.prefix}`).join(' · ')}${a.addresses.some(x => x.linkLocal) ? ' · ' + tt('self-assigned address (no DHCP)', 'zelf toegekend adres (geen DHCP)') : ''}</span></span><span class="switch"><input type="checkbox" data-adapter="${esc(a.id)}" ${a.on ? 'checked' : ''}><span></span></span></label>`).join('');
       const list = !window.app?.netAdapters ? `<div class="hint">${I('info', 13)} ${tt('The adapters of this computer are listed in the desktop app.', 'De adapters van deze computer staan in de desktop-app.')}</div>`
         : nets === null ? `<div class="hint">…</div>` : rows || `<div class="hint">${I('alert', 13)} ${tt('No network adapter with an address found. Connect the cable, wait a moment and refresh the list.', 'Geen netwerkadapter met een adres gevonden. Sluit de kabel aan, wacht even en vernieuw de lijst.')}</div>`;
       return `
       <div class="rb-group"><div class="rb-label">${tt('How devices are found', 'Hoe apparaten gevonden worden')}</div>
-        ${sw('network.auto', n.auto, tt('Automatic: see devices as soon as they are connected', 'Automatisch: apparaten direct zien zodra ze aangesloten zijn'), tt('On: the Network config page and the Align tool list the LumiNodes and GigaCores by themselves, whatever their IP address, and keep the list up to date (like Araneo). A device in another IP range is shown too; PatchLab can add an address to this computer so you can reach it. Off: devices are searched for in an IP range when you press Discover.', 'Aan: de pagina Netwerkconfig en de Uitlijntool tonen de LumiNodes en GigaCores vanzelf, welk IP-adres ze ook hebben, en houden de lijst bij (zoals Araneo). Een apparaat in een ander IP-bereik wordt ook getoond; PatchLab kan een adres aan deze computer toevoegen zodat je erbij kunt. Uit: apparaten worden gezocht in een IP-bereik als je op Ontdekken drukt.'))}
+        ${seg('network.mode', ['luminex', 'range', 'both'].includes(n.mode) ? n.mode : 'luminex', [['luminex', tt('Luminex way (Art-Net + mDNS + LLDP)', 'Luminex-manier (Art-Net + mDNS + LLDP)')], ['range', tt('IP range', 'IP-bereik')], ['both', tt('Both', 'Beide')]])}
+        <div class="hint">${n.mode === 'range' ? tt('Devices are searched for in an IP range when you press Discover. Only devices in that range are found.', 'Apparaten worden gezocht in een IP-bereik als je op Ontdekken drukt. Alleen apparaten in dat bereik worden gevonden.')
+          : n.mode === 'both' ? tt('The Luminex way and, at the same time, the whole IP range (slower).', 'De Luminex-manier en tegelijk het hele IP-bereik (trager).')
+          : tt('While Network config or the Align tool is open, PatchLab asks the devices on the ticked adapters who they are (Art-Net poll, mDNS) and reads the LLDP table of every switch / node it finds, like Araneo. Devices in another IP range answer too; they are read over IPv6 when possible. The own subnet is only scanned while nothing answered.', 'Zolang Netwerkconfig of de Uitlijntool open is, vraagt PatchLab de apparaten op de aangevinkte adapters wie ze zijn (Art-Net-poll, mDNS) en leest het de LLDP-tabel van elke gevonden switch / node, zoals Araneo. Apparaten in een ander IP-bereik antwoorden ook; ze worden zo mogelijk via IPv6 uitgelezen. Het eigen subnet wordt alleen gescand zolang niets antwoordde.')}</div>
       </div>
+      ${fw?.applies ? `<div class="rb-group"><div class="rb-label">Windows Firewall</div>
+        ${fw.ok ? `<div class="hint">${I('check', 13)} ${tt('PatchLab may receive the answers of the devices (UDP 6454 and 5353).', 'PatchLab mag de antwoorden van de apparaten ontvangen (UDP 6454 en 5353).')}</div>`
+          : `<div class="su-warn">${I('alert', 13)} ${tt('The Windows Firewall probably drops the answers of the devices: there is no inbound rule for PatchLab (UDP 6454 Art-Net, 5353 mDNS). Add the rule (Windows asks permission; an administrator account is needed). Without admin rights: ask IT for an inbound rule for “DimCity PatchLab.exe”, UDP 6454 and 5353, all profiles.', 'De Windows Firewall laat de antwoorden van de apparaten waarschijnlijk niet door: er is geen inkomende regel voor PatchLab (UDP 6454 Art-Net, 5353 mDNS). Voeg de regel toe (Windows vraagt toestemming; een beheerdersaccount is nodig). Zonder beheerdersrechten: vraag IT om een inkomende regel voor “DimCity PatchLab.exe”, UDP 6454 en 5353, alle profielen.')}</div>
+            <div style="margin-top:8px"><button class="sm" data-a="netfw" ${fwBusy ? 'disabled' : ''}>${I('plus', 13)} ${fwBusy ? tt('Waiting for Windows…', 'Wachten op Windows…') : tt('Add firewall rule', 'Firewall-regel toevoegen')}</button></div>`}
+      </div>` : ''}
       <div class="rb-group"><div class="rb-label">${tt('Network adapters', 'Netwerkadapters')}</div>
         <div class="hint" style="margin-bottom:8px">${tt('Tick the adapter(s) your devices are connected to: the fixed network port or a USB-C dongle. PatchLab only looks there, which saves time. Wi-Fi and virtual adapters (VPN, VMware …) are off by default. A new dongle is on when it is a wired adapter.', 'Vink de adapter(s) aan waar je apparaten op zitten: de vaste netwerkpoort of een USB-C-dongle. PatchLab zoekt alleen daar, dat scheelt tijd. Wifi en virtuele adapters (VPN, VMware …) staan standaard uit. Een nieuwe dongle staat aan als het een bedrade adapter is.')}</div>
         ${list}
@@ -203,6 +213,13 @@ function open(section = 'general'){
     }
     if(tab === 'network'){
       if(nets === null) loadNets().then(() => { if(tab === 'network') render(); });
+      if(fw === null) loadFw().then(() => { if(tab === 'network') render(); });
+      const fb = d.body.querySelector('[data-a="netfw"]'); if(fb) fb.onclick = async () => {
+        fwBusy = true; render();
+        try { fw = await window.app.netFirewallAdd(); App.ui.toast(fw.ok ? tt('Firewall rule added', 'Firewall-regel toegevoegd') : tt('The rule is not there (yet)', 'De regel staat er (nog) niet'), fw.ok ? 'ok' : 'info'); }
+        catch(e){ App.ui.toast(`${tt('Firewall rule not added', 'Firewall-regel niet toegevoegd')}: ${e.message || e}`, 'err'); }
+        fwBusy = false; render();
+      };
       d.body.querySelectorAll('[data-adapter]').forEach(n => n.onchange = async () => { S.network.adapters[n.dataset.adapter] = n.checked; await save(); await loadNets(); render(); });
       const rf = d.body.querySelector('[data-a="netrefresh"]'); if(rf) rf.onclick = async () => { await loadNets(); render(); };
     }

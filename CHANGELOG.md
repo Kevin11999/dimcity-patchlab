@@ -4,6 +4,16 @@
 
 All notable changes to DimCity PatchLab. The entry of a version is also the text of its GitHub release.
 
+## unreleased (unreleased)
+
+- New: devices are found the Luminex way by default (an Art-Net poll per ticked adapter, mDNS, LLDP; the IP scan only as a fallback), also in another IP range (read over IPv6), with a choice in Settings > Network (Luminex way / IP range / both), a label per device with how it was found, and a button for the Windows Firewall rule.
+
+<details><summary>Nederlands</summary>
+
+- Nieuw: apparaten worden standaard op de Luminex-manier gevonden (een Art-Net-poll per aangevinkte adapter, mDNS, LLDP; de IP-scan alleen als terugval), ook in een ander IP-bereik (uitgelezen via IPv6), met een keuze bij Instellingen > Netwerk (Luminex-manier / IP-bereik / beide), een label per apparaat met hoe het gevonden is, en een knop voor de Windows Firewall-regel.
+
+</details>
+
 ## 0.23.0 — 2026-12-10
 
 - New: QR codes open a page with the overview of a DB, node, switch or the whole show (choose what goes in), a DB can have a name / location shown next to its name, and fixes to the send order, ETH labels and the PDF node card.

@@ -349,6 +349,8 @@ ipcMain.handle('luminexScan', async (_evt, req = {}) => {
 ipcMain.handle('luminexLocalNets', async () => (await lazy('./core/luminex-http.js')).localNets());
 ipcMain.handle('luminexAddAddress', async (_evt, req = {}) => (await lazy('./core/luminex-http.js')).addLocalAddresses({ adds: Array.isArray(req.adds) ? req.adds.slice(0, 16) : [], adapter: String(req.adapter || '') || (await netChosen())[0]?.name || '' }));
 ipcMain.handle('luminexHttp', async (_evt, req) => (await lazy('./core/luminex-http.js')).luminexHttp(req));
+ipcMain.handle('netFirewall', async () => (await lazy('./core/luminex-http.js')).firewallStatus(process.execPath));
+ipcMain.handle('netFirewallAdd', async () => (await lazy('./core/luminex-http.js')).addFirewallRules(process.execPath));
 
 // ---- Automatic discovery (core/netwatch.js): devices show up by themselves while the Network config page or the Align tool is open ----
 let watcher = null;
@@ -358,7 +360,7 @@ ipcMain.handle('netWatchStart', async (evt, req = {}) => {
   const nw = await lazy('./core/netwatch.js'), na = await lazy('./core/netadapters.js'), sender = evt.sender;
   const tell = (channel, data) => { try { if(!sender.isDestroyed()) sender.send(channel, data); } catch {} };
   const w = nw.createWatcher({
-    getAdapters: async () => na.selected((await netPrefs()).adapters || {}), range: String((await netPrefs()).range || req.ranges || ''),
+    getAdapters: async () => na.selected((await netPrefs()).adapters || {}), range: String((await netPrefs()).range || req.ranges || ''), mode: ['luminex', 'range', 'both'].includes((await netPrefs()).mode) ? (await netPrefs()).mode : 'luminex',
     user: req.user, pass: req.pass, https: !!req.https, seed: Array.isArray(req.seed) ? req.seed.slice(0, 300) : [],
     onSeen: d => tell('netWatchSeen', d), onGone: ip => tell('netWatchGone', { ip }), onState: s => tell('netWatchState', s)
   });

@@ -73,7 +73,7 @@ export async function luminexIdentify({ ip, v6, user, pass, https: useTls, timeo
 
 // Find LumiNodes / LumiCores and GigaCores. Step 1: which addresses have port 80 open (fast, many at once). Step 2: ask those (luminexIdentify).
 // Things with port 80 open that are neither (routers, printers) are left out.
-export async function luminexScan({ ips = [], user, pass, https: useTls, timeoutMs = 1500, tcpMs = 600, concurrency = 400, onDevice = null } = {}){
+export async function luminexScan({ ips = [], user, pass, https: useTls, timeoutMs = 1500, tcpMs = 400, concurrency = 400, onDevice = null } = {}){
   const net = await import('node:net');
   const list = (ips || []).filter(x => /^\d{1,3}(\.\d{1,3}){3}$/.test(x)).slice(0, 262144), open = [];
   let i = 0;
@@ -124,4 +124,28 @@ export async function addLocalAddresses({ adds = [], adapter = '' } = {}){
     await run('pkexec', ['sh', '-c', sh]);
   }
   return { adapter: name, added: list };
+}
+
+// ---- Windows Firewall: the answers to an Art-Net poll / mDNS question come from another address than the one asked (a broadcast),
+// so the firewall does not see them as answers and drops them unless the app has an inbound rule (measured on a laptop with profile Public).
+export const FIREWALL_RULES = [{ name: 'DimCity PatchLab Art-Net', port: 6454 }, { name: 'DimCity PatchLab mDNS', port: 5353 }];
+export function firewallCommands(exe){
+  if(!/^[a-z]:\\[^"&|<>^%!\r\n]+\.exe$/i.test(String(exe || ''))) throw new Error('Unusual program path: ' + exe);
+  return FIREWALL_RULES.map(r => `netsh advfirewall firewall delete rule name="${r.name}" >nul 2>&1 & netsh advfirewall firewall add rule name="${r.name}" dir=in action=allow program="${exe}" protocol=UDP localport=${r.port} profile=any`);
+}
+// { applies: false } outside Windows; else whether every rule is there for this program
+export async function firewallStatus(exe, platform = process.platform){
+  if(platform !== 'win32') return { applies: false, ok: true };
+  const { execFile } = await import('node:child_process');
+  const show = name => new Promise(res => execFile('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name="${name}"`, 'verbose'], { timeout: 8000, windowsHide: true, windowsVerbatimArguments: true }, (e, so) => res(e ? '' : String(so || ''))));
+  const missing = [];
+  for(const r of FIREWALL_RULES){ const out = (await show(r.name)).toLowerCase(); if(!out.includes(String(exe).toLowerCase())) missing.push(r.port); }
+  return { applies: true, ok: !missing.length, missing };
+}
+// add the rules (Windows asks permission: an administrator account is needed)
+export async function addFirewallRules(exe, platform = process.platform){
+  if(platform !== 'win32') throw new Error('Only needed on Windows');
+  const { execFile } = await import('node:child_process'), cmds = firewallCommands(exe).join(' & ');
+  await new Promise((res, rej) => execFile('powershell', ['-NoProfile', '-Command', `Start-Process cmd -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '/c ${cmds.replace(/'/g, "''")}'`], { timeout: 90000, windowsHide: true }, (e, so, se) => (e ? rej(new Error((se || e.message || '').toString().trim() || 'The command was refused')) : res(so))));
+  return firewallStatus(exe, platform);
 }

@@ -1,12 +1,28 @@
 // core/netwatch.js — automatic discovery: LumiNodes and GigaCores show up by themselves, whatever their IP address (plain Node, no Electron imports).
 // Several ways of seeing a device run side by side. Each one reports a sighting; every sighting is checked against the device's own web API.
 //   · sweep   the networks of the ticked adapters: the own /24 again and again, the rest of a /16 slowly in the background
-//   · mdns    the devices that announce themselves on the network with their name (multicast DNS)
-//   · artnet  nodes answer an Art-Net poll with their name and address, to the broadcast address: also from another IP range
+//   · mdns    the devices that answer a question for _luminex._tcp.local (multicast DNS: 224.0.0.251, UDP 5353)
+//   · artnet  nodes answer an Art-Net poll (UDP 6454) with their name, address and MAC: also from another IP range
 //   · lldp    the neighbour table of every switch / node that was found (GET /api/lldp/neighbor) lists the devices next to it with their
 //             management address: a device on another IP range still shows up, with the port it hangs on
 // A device this computer cannot ask (another IP range) is reported with reach:false, so the window can offer to add an address to this computer.
 // A device that stops answering is reported as gone, and as seen again when it comes back.
+//
+// What a real LumiNode 4 (firmware v2.9.1) did on a Windows laptop (measured by the user, Dec 2026; a GigaCore was not measured):
+//   · it sends NO IPv4 multicast by itself (in 60 s only STP, LLDP and an IPv6 router solicitation), so only listening finds nothing:
+//     PatchLab has to ask (mDNS question, Art-Net poll). The mDNS service _luminex._tcp.local comes from earlier answers of real devices
+//     (see tests/cases/14); no public Luminex document was found that names it, so how sure: likely, not proven for every model.
+//   · an Art-Net poll to 255.255.255.255 sent from a socket bound to the adapter's own address is answered across subnets
+//     (laptop 169.254.x, node 2.164.x): the reply comes back unicast. A socket bound to 0.0.0.0 lets Windows pick one adapter for the
+//     broadcast (maybe the Wi-Fi), so every ticked adapter gets its own socket. A directed broadcast to another range (2.255.255.255)
+//     fails on Windows (no route), only the adapter's own subnet broadcast is sent besides 255.255.255.255.
+//   · the replies were on the cable but did not reach the program: the Windows Firewall drops them (profile Public, no inbound rule for
+//     the app). Settings > Network can add the inbound rules (UDP 6454 and 5353, core/luminex-http.js firewallCommands).
+//   · the web API answers on the IPv6 link-local address, which follows from the MAC (EUI-64): fe80::d269:9eff:fe9f:c9cd for
+//     d0:69:9e:9f:c9:cd. A node in another IPv4 range that answers the Art-Net poll is read that way (whether the MAC in the poll reply
+//     is the chassis MAC the address is made from is not proven; when it is not, the device is only shown, as before).
+//   · passive LLDP (System Name = serial number, System Description = "LumiNode4, v2.9.1", management IPv4 + IPv6) needs raw capture
+//     (Npcap on Windows); a plain socket cannot see it, so LLDP is still read from the devices that were found (GET /api/lldp/neighbor).
 import dgram from 'node:dgram';
 import os from 'node:os';
 import net from 'node:net';
@@ -18,6 +34,7 @@ const ip2n = s => s.split('.').reduce((n, o) => n * 256 + Number(o), 0) >>> 0;
 const n2ip = n => [24, 16, 8, 0].map(b => (n >>> b) & 255).join('.');
 const base24 = ip => ip.slice(0, ip.lastIndexOf('.'));
 const LUMI = /luminex|gigacore|lumi\s?node|lumi\s?core/i;       // Araneo itself is not a device to configure
+const LUMI_OEM = 10716;                                          // the "OEM" a LumiNode 4 reports in /api/deviceinfo (measured); assumed to be its Art-Net OEM code too: a node renamed to "ID:24" is still recognised
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 
 async function pool(list, n, fn){ let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while(i < list.length){ const x = list[i++]; try { await fn(x); } catch {} } })); }
@@ -91,6 +108,14 @@ export function linkLocalZones(adapterNames, ifaces = os.networkInterfaces(), pl
   return [...new Set(out)].filter(z => V6_LINK_LOCAL.test(`fe80::1%${z}`));
 }
 
+// the IPv6 link-local address of a MAC address (EUI-64: the 7th bit flipped, ff:fe in the middle); '' for a missing or empty MAC
+export function eui64(mac){
+  const b = String(mac || '').trim().split(/[:-]/).map(x => (/^[0-9a-f]{1,2}$/i.test(x) ? parseInt(x, 16) : NaN));
+  if(b.length !== 6 || b.some(Number.isNaN) || b.every(x => x === 0)) return '';
+  b[0] ^= 2;
+  return 'fe80::' + [(b[0] << 8) | b[1], (b[2] << 8) | 0xff, 0xfe00 | b[3], (b[4] << 8) | b[5]].map(x => x.toString(16)).join(':');
+}
+
 // ---- LLDP: what GET /api/lldp/neighbor says (GigaCore: per port the system name, description, management address, MAC; the LumiNode answers the same path) ----
 const txt = v => (v == null ? '' : String(Array.isArray(v) ? v.join(',') : v));
 export function parseNeighbors(data){
@@ -107,17 +132,20 @@ export function parseNeighbors(data){
 // ---- the watcher ----
 //   getAdapters()   → the ticked adapters (asked again every few seconds: a dongle that is plugged in later is picked up)
 //   onSeen(dev)     a device was found, found again after it was gone, or learned something new:
-//                   { ip, kind: lumi | gigacore | unknown, name, longName, model, version, auth, via: [sweep|mdns|lldp], reach, gone, from?, port? }
+//                   { ip, kind: lumi | gigacore | unknown, name, longName, model, version, auth, via: [sweep|mdns|lldp|artnet], reach, gone, from?, port? }
 //   onGone(ip)      a device stopped answering
-//   onState(state)  { running, adapters, mdns, sweep: { round, done, total }, found, errors }
-export function createWatcher({ getAdapters = async () => [], range = '', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
+//   onState(state)  { running, mode, adapters, heard: [adapter names a Luminex answer came in on], mdns, sweep: { round, done, total }, found, errors }
+//   mode            luminex = ask the devices (mDNS, Art-Net, LLDP) and only sweep the own /24 while nothing was found · range = only the sweep · both
+export function createWatcher({ getAdapters = async () => [], range = '', mode = 'both', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
   const port = useTls ? 443 : 80, creds = { user, pass, https: useTls };
-  let nets = [], stopped = true, mdnsSock = null, artSock = null, mdnsListen = false, lldpTimer = null;
-  const known = new Map(), ignored = new Map(), busy = new Set(), timers = new Set(), joined = new Set();
-  const st = { running: false, adapters: [], mdns: 'off', sweep: { round: 0, done: 0, total: 0 }, found: 0, errors: [] };
+  const ask = mode !== 'range', sweepAll = mode !== 'luminex';
+  let nets = [], stopped = true, mdnsSock = null, mdnsListen = false, lldpTimer = null;
+  const known = new Map(), ignored = new Map(), busy = new Set(), timers = new Set(), joined = new Set(), artSocks = new Map();
+  const st = { running: false, mode, adapters: [], heard: [], mdns: 'off', sweep: { round: 0, done: 0, total: 0 }, found: 0, errors: [] };
+  const heard = adapter => { if(adapter && !st.heard.includes(adapter)){ st.heard.push(adapter); emitState(); } };
 
   let lastEmit = 0, emitTimer = null;
-  const send = () => { try { onState({ ...st, sweep: { ...st.sweep }, adapters: st.adapters.slice(), errors: st.errors.slice() }); } catch {} };
+  const send = () => { try { onState({ ...st, sweep: { ...st.sweep }, adapters: st.adapters.slice(), heard: st.heard.slice(), errors: st.errors.slice() }); } catch {} };
   const emitState = () => { const now = Date.now(); if(now - lastEmit >= 500){ lastEmit = now; send(); } else if(!emitTimer){ emitTimer = setTimeout(() => { timers.delete(emitTimer); emitTimer = null; lastEmit = Date.now(); send(); }, 500); timers.add(emitTimer); } };
   const err = (src, e) => { const m = `${src}: ${e?.message || e}`; if(!st.errors.includes(m)){ st.errors.push(m); if(st.errors.length > 6) st.errors.shift(); emitState(); } };
   const rest = ms => new Promise(r => { const t = setTimeout(() => { timers.delete(t); r(); }, ms); timers.add(t); });
@@ -134,7 +162,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     if(from){ rec.from = from; rec.port = fromPort; }
     known.set(dev.ip, rec); st.found = known.size;
     if(!old || wasGone || !hadVia || (from && from !== hadFrom)) onSeen(out(rec));
-    if(reach && (rec.dev.kind === 'gigacore' || rec.dev.kind === 'lumi') && (!old || wasGone)) kickLldp();
+    if(ask && reach && (rec.dev.kind === 'gigacore' || rec.dev.kind === 'lumi') && (!old || wasGone)) kickLldp();
     emitState();
   }
 
@@ -151,7 +179,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     busy.add(ip);
     try {
       if(local(ip)){
-        if(!portOpen && !(await probePort(ip, port, 700))){ if(!k) ignored.set(ip, Date.now() + 15000); return; }
+        if(!portOpen && !(await probePort(ip, port, 500))){ if(!k) ignored.set(ip, Date.now() + 15000); return; }
         const dev = await luminexIdentify({ ip, ...creds, timeoutMs: 1500 }).catch(() => null);
         if(dev) remember(withInfo(dev, hint.info), via, seenBy);
         else if(!k) ignored.set(ip, Date.now() + 180000);                  // something else with a web page: not asked again for a while
@@ -164,8 +192,8 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
             if(dev){ remember(withInfo(dev, hint.info), via, seenBy); return; }
           }
         }
-        const said = `${hint.name || ''} ${hint.desc || ''}`;
-        if(LUMI.test(said)) remember(withInfo({ ip, kind: /gigacore/i.test(said) ? 'gigacore' : /lumi/i.test(said) ? 'lumi' : 'unknown', name: hint.name || '', longName: hint.info ? '' : hint.desc || '', model: hint.info && /gigacore/i.test(hint.info.product) ? hint.info.product : '', version: '', auth: false }, hint.info), via, { reach: false, ...seenBy });
+        const said = `${hint.name || ''} ${hint.desc || ''}`, lumiOem = hint.oem === LUMI_OEM;
+        if(LUMI.test(said) || lumiOem) remember(withInfo({ ip, kind: /gigacore/i.test(said) ? 'gigacore' : /lumi/i.test(said) || lumiOem ? 'lumi' : 'unknown', name: hint.name || '', longName: hint.info?.serial ? '' : hint.desc || '', model: hint.info && /gigacore/i.test(hint.info.product) ? hint.info.product : '', version: '', auth: false }, hint.info), via, { reach: false, ...seenBy });
         else if(!k) ignored.set(ip, Date.now() + 180000);
       }
     } finally { busy.delete(ip); }
@@ -176,7 +204,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     await pool([...known.entries()], 8, async ([ip, rec]) => {
       if(stopped) return;
       if(rec.reach === false){ if(!rec.gone && Date.now() - rec.last > 90000){ rec.gone = true; onGone(ip); } return; }
-      if(await probePort(rec.dev.v6 || ip, port, 800)){ rec.last = Date.now(); rec.misses = 0; if(rec.gone){ rec.gone = false; onSeen(out(rec)); kickLldp(); } }
+      if(await probePort(rec.dev.v6 || ip, port, 800)){ rec.last = Date.now(); rec.misses = 0; if(rec.gone){ rec.gone = false; onSeen(out(rec)); if(ask) kickLldp(); } }
       else if(++rec.misses >= 2 && !rec.gone){ rec.gone = true; onGone(ip); }
     });
   }
@@ -223,20 +251,39 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     ask(); timers.add(setInterval(ask, 20000));
   }
 
-  // ---- Art-Net ----
-  async function startArtnet(){
+  // ---- Art-Net: one socket per ticked adapter, bound to its own address (see the measurement at the top) ----
+  function onArt(msg, adapter){
+    if(opOf(msg) !== OP.PollReply) return;
+    const p = parsePollReply(msg); if(!p?.ip) return;
+    heard(adapter);
+    const mac = p.mac && p.mac !== '00:00:00:00:00:00' ? p.mac : '', v6 = eui64(mac);
+    check(p.ip, 'artnet', { name: p.shortName, desc: p.longName, oem: p.oem, info: mac ? { mac, v6 } : undefined }).catch(() => {});
+  }
+  const openArt = n => new Promise(res => {
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    sock.on('message', msg => { if(opOf(msg) !== OP.PollReply) return; const p = parsePollReply(msg); if(p?.ip) check(p.ip, 'artnet', { name: p.shortName, desc: p.longName }).catch(() => {}); });
-    try { await new Promise((res, rej) => { sock.once('error', rej); sock.bind(ARTNET_PORT, () => { sock.removeListener('error', rej); res(); }); }); }
-    catch(e){ try { sock.close(); } catch {} err('Art-Net', e); return; }
-    if(stopped){ try { sock.close(); } catch {} return; }
-    sock.on('error', e => err('Art-Net', e)); artSock = sock;
-    try { sock.setBroadcast(true); } catch {}
-    const poll = () => {
-      const to = new Set(['255.255.255.255', ...nets.map(n => n2ip((ip2n(n.address) | (~ip2n(n.netmask) >>> 0)) >>> 0))]), pkt = buildPoll();
-      for(const t of to) try { sock.send(pkt, ARTNET_PORT, t); } catch(e){ err('Art-Net', e); }
+    sock.once('error', e => { try { sock.close(); } catch {} err(`Art-Net ${n.address}`, e); res(null); });
+    sock.bind(ARTNET_PORT, n.address, () => {
+      sock.removeAllListeners('error'); sock.on('error', e => err(`Art-Net ${n.address}`, e));
+      try { sock.setBroadcast(true); } catch {}
+      sock.on('message', msg => onArt(msg, n.adapter)); res(sock);
+    });
+  });
+  async function syncArt(){
+    const want = new Map(nets.map(n => [n.address, n]));
+    for(const [a, s] of artSocks) if(!want.has(a)){ try { s.sock.close(); } catch {} artSocks.delete(a); }
+    for(const [a, n] of want) if(!artSocks.has(a)){
+      const s = await openArt(n);
+      if(stopped){ try { s?.close(); } catch {} return; }
+      if(s) artSocks.set(a, { sock: s, net: n });
+    }
+  }
+  async function startArtnet(){
+    const poll = async () => {
+      await syncArt(); if(stopped) return;
+      const pkt = buildPoll();
+      for(const { sock, net: n } of artSocks.values()) for(const to of new Set(['255.255.255.255', n2ip((ip2n(n.address) | (~ip2n(n.netmask) >>> 0)) >>> 0)])) sock.send(pkt, ARTNET_PORT, to, e => { if(e) err(`Art-Net ${n.address}`, e); });
     };
-    poll(); timers.add(setInterval(poll, 8000));
+    await poll(); timers.add(setInterval(() => poll().catch(e => err('Art-Net', e)), 8000));
   }
 
   // ---- the sweep: the own /24 networks again and again, the rest of the range slowly ----
@@ -254,10 +301,13 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     st.adapters = list.map(a => ({ name: a.name, label: a.label, kind: a.kind, addresses: a.addresses.map(x => x.address) }));
     emitState();
   }
+  // the own /24 networks; in the Luminex way only as a fallback, while none of the devices was found by asking
+  const nothingFound = () => ![...known.values()].some(r => !r.gone);
   async function fastLoop(ready){
     await ready;
+    if(!sweepAll) await rest(4000);                  // the answers to the questions come within a second or two
     while(!stopped){
-      for(const b of blocks().filter(x => x.own)) if(!stopped) await sweepIps(b.ips, 200, 500);
+      if(sweepAll || nothingFound()) for(const b of blocks().filter(x => x.own)) if(!stopped) await sweepIps(b.ips, 256, 400);
       await rest(6000); if(!stopped) await refreshNets();
     }
   }
@@ -266,7 +316,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     for(let round = 1; !stopped; round++){
       const all = blocks().filter(b => !b.own).flatMap(b => b.ips);
       st.sweep = { round, done: 0, total: all.length }; emitState();
-      await sweepIps(all, round === 1 ? 300 : 120, 600, () => { st.sweep.done++; emitState(); });
+      await sweepIps(all, round === 1 ? 400 : 150, 400, () => { st.sweep.done++; emitState(); });
       if(stopped) return;
       st.sweep.done = st.sweep.total; emitState();
       await rest(90000);
@@ -279,17 +329,17 @@ export function createWatcher({ getAdapters = async () => [], range = '', user, 
     for(const d of seed || []) if(d?.ip && !known.has(d.ip)) known.set(d.ip, { dev: { ...d }, vias: new Set(d.via || []), misses: 0, last: Date.now(), reach: d.reach !== false });
     st.found = known.size;
     const ready = refreshNets();
-    ready.then(() => { if(stopped) return; startMdns().catch(e => err('mDNS', e)); startArtnet().catch(e => err('Art-Net', e)); });
+    if(ask) ready.then(() => { if(stopped) return; startMdns().catch(e => err('mDNS', e)); startArtnet().catch(e => err('Art-Net', e)); });
     timers.add(setInterval(() => heartbeat().catch(e => err('heartbeat', e)), 5000));
-    timers.add(setInterval(() => lldpWalk().catch(e => err('LLDP', e)), 20000));
-    fastLoop(ready).catch(e => err('scan', e)); slowLoop(ready).catch(e => err('scan', e));
+    if(ask) timers.add(setInterval(() => lldpWalk().catch(e => err('LLDP', e)), 20000));
+    fastLoop(ready).catch(e => err('scan', e)); if(sweepAll) slowLoop(ready).catch(e => err('scan', e));
     emitState();
   }
   function stop(){
     stopped = true; st.running = false;
     for(const t of timers){ clearTimeout(t); clearInterval(t); } timers.clear();
     try { mdnsSock?.close(); } catch {} mdnsSock = null; st.mdns = 'off';
-    try { artSock?.close(); } catch {} artSock = null;
+    for(const { sock } of artSocks.values()) try { sock.close(); } catch {} artSocks.clear(); st.heard = [];
     send();
   }
   return { start, stop, state: () => st };

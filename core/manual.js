@@ -1243,6 +1243,11 @@ Elk verzoek wordt een GitHub-issue, zodat je kunt volgen wat ermee gebeurt.`
 // same text is used as the GitHub release body. Keep entries short: one line per change.
 export const CHANGES = [
   {
+    version:'0.24.2', date:'2026-12-20',
+    en:['Fixed: a device whose IP address was changed by hand is also one entry when it is in another IP range than this computer (for example a laptop without an address): the device is asked which addresses it has now.'],
+    nl:['Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd blijft ook één item als het in een ander IP-bereik staat dan deze computer (bijvoorbeeld een laptop zonder adres): het apparaat wordt gevraagd welke adressen het nu heeft.']
+  },
+  {
     version:'0.24.1', date:'2026-12-20',
     en:['Fixed: a device whose IP address was changed by hand is recognised by its MAC address / serial number and stays one entry, with its link to the plan and your changes.'],
     nl:['Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd wordt herkend aan zijn MAC-adres / serienummer en blijft één item, met zijn koppeling aan het plan en je wijzigingen.']

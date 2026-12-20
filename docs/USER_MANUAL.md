@@ -738,6 +738,9 @@ Every request becomes a GitHub issue, so you can follow what happens with it.
 <a id="whats-new"></a>
 ## What's new
 
+### Version 0.24.2 — 2026-12-20
+- Fixed: a device whose IP address was changed by hand is also one entry when it is in another IP range than this computer (for example a laptop without an address): the device is asked which addresses it has now.
+
 ### Version 0.24.1 — 2026-12-20
 - Fixed: a device whose IP address was changed by hand is recognised by its MAC address / serial number and stays one entry, with its link to the plan and your changes.
 
@@ -1794,6 +1797,9 @@ Elk verzoek wordt een GitHub-issue, zodat je kunt volgen wat ermee gebeurt.
 
 <a id="whats-new-nl"></a>
 ## Wat is er nieuw
+
+### Versie 0.24.2 — 2026-12-20
+- Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd blijft ook één item als het in een ander IP-bereik staat dan deze computer (bijvoorbeeld een laptop zonder adres): het apparaat wordt gevraagd welke adressen het nu heeft.
 
 ### Versie 0.24.1 — 2026-12-20
 - Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd wordt herkend aan zijn MAC-adres / serienummer en blijft één item, met zijn koppeling aan het plan en je wijzigingen.

@@ -67,6 +67,8 @@
     try { C.nets = real() && window.app.netAdapters ? (await window.app.netAdapters()).filter(a => a.on) : null; } catch { C.nets = null; }
     try { C.fw = real() && window.app.netFirewall ? await window.app.netFirewall() : null; } catch { C.fw = null; }
   }
+  // the firewall hint only when the cause is clear: answers over IPv6, none over IPv4, and no inbound rule for the app
+  const fwHint = () => !!(C.fw?.applies && !C.fw.ok && netMode() !== 'range' && C.watchState?.answers?.v6 > 0 && !C.watchState.answers.v4);
   function searchLine(){
     const nets = C.nets, p = netPrefs();
     const where = !real() ? t('simulated devices', 'gesimuleerde apparaten')
@@ -75,7 +77,7 @@
       : nets.length ? nets.map(a => `<b>${esc(a.label)}</b> <span class="mono">${esc(a.addresses.map(x => x.address).join(', '))}</span>`).join(' · ')
       : `<span class="nc-bad">${t('no network adapter ticked', 'geen netwerkadapter aangevinkt')}</span>`;
     const how = { luminex:t('Luminex way', 'Luminex-manier'), range:t('IP range', 'IP-bereik'), both:t('Luminex way + IP range', 'Luminex-manier + IP-bereik') }[netMode()];
-    const fw = C.fw?.applies && !C.fw.ok && netMode() !== 'range' ? `<div class="su-warn">${I('alert', 13)} ${t('The Windows Firewall probably drops the answers of the devices (no inbound rule for PatchLab, UDP 6454 / 5353). Add the rule in Settings > Network, or ask IT for it.', 'De Windows Firewall laat de antwoorden van de apparaten waarschijnlijk niet door (geen inkomende regel voor PatchLab, UDP 6454 / 5353). Voeg de regel toe bij Instellingen > Netwerk, of vraag IT erom.')} <button class="sm" data-opennet>${t('Open network settings', 'Netwerkinstellingen openen')}</button></div>` : '';
+    const fw = fwHint() ? `<div class="su-warn">${I('alert', 13)} ${t('Devices answer over IPv6, but no answer over IPv4 comes in: the Windows Firewall probably drops them (no inbound rule for PatchLab, UDP 6454 / 5353). Devices in another IP range are still read over IPv6. Add the rule in Settings > Network (an administrator account is needed), or ask IT for an inbound rule for “DimCity PatchLab.exe”, UDP 6454 and 5353.', 'Apparaten antwoorden via IPv6, maar via IPv4 komt geen antwoord binnen: de Windows Firewall houdt ze waarschijnlijk tegen (geen inkomende regel voor PatchLab, UDP 6454 / 5353). Apparaten in een ander IP-bereik worden toch via IPv6 uitgelezen. Voeg de regel toe bij Instellingen > Netwerk (een beheerdersaccount is nodig), of vraag IT om een inkomende regel voor “DimCity PatchLab.exe”, UDP 6454 en 5353.')} <button class="sm" data-opennet>${t('Open network settings', 'Netwerkinstellingen openen')}</button></div>` : '';
     return `<div class="nc-via">${I('network', 14)}<span>${t('Searching via', 'Zoekt via')} ${where} · ${real() ? how : t('scan', 'scannen')}</span><button class="sm" data-opennet>${t('Change in Settings', 'Wijzigen in Instellingen')}</button></div>${fw}`;
   }
   // Automatic: while this page (or the Align tool) is open, the main process keeps looking and tells what it sees (core/netwatch.js)
@@ -93,7 +95,7 @@
     if(C.watching || !autoOn()) return;
     C.watching = true; C.watchState = null; C.watchMode = netMode(); if(!C.found) C.found = [...C.dev.keys()];
     if(real() && window.app.netWatchStart && window.app.onNetWatch){
-      offWatch = window.app.onNetWatch((kind, data) => { if(kind === 'seen') addSeen(data); else if(kind === 'gone') markGone(data.ip); else if(kind === 'state'){ C.watchState = data; liveUpdate(); } });
+      offWatch = window.app.onNetWatch((kind, data) => { if(kind === 'seen') addSeen(data); else if(kind === 'gone') markGone(data.ip); else if(kind === 'state'){ const was = fwHint(); C.watchState = data; if(fwHint() !== was){ paint(); devsChanged(); } else liveUpdate(); } });
       window.app.netWatchStart({ user:C.user, pass:C.pass, https:C.https, seed:seedOf() }).catch(x => { stopWatch(); C.err = String(x.message || x); paint(); });
     } else if(!C.dev.size) discover();                 // outside the desktop app the simulated devices appear at once
     if(!guard) guard = setInterval(() => { if(C.watching && !visible()) stopWatch(); }, 2500);

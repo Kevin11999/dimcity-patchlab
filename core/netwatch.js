@@ -19,8 +19,14 @@
 //   · the replies were on the cable but did not reach the program: the Windows Firewall drops them (profile Public, no inbound rule for
 //     the app). Settings > Network can add the inbound rules (UDP 6454 and 5353, core/luminex-http.js firewallCommands).
 //   · the web API answers on the IPv6 link-local address, which follows from the MAC (EUI-64): fe80::d269:9eff:fe9f:c9cd for
-//     d0:69:9e:9f:c9:cd. A node in another IPv4 range that answers the Art-Net poll is read that way (whether the MAC in the poll reply
-//     is the chassis MAC the address is made from is not proven; when it is not, the device is only shown, as before).
+//     d0:69:9e:9f:c9:cd. A node in another IPv4 range that answers the Art-Net poll is read that way (measured: the MAC in the poll reply
+//     is the device MAC, the same as /api/deviceinfo and the LLDP chassis ID, and /api/deviceinfo answered on the address made from it).
+//   · mDNS over IPv4 (224.0.0.251) is answered within 2 ms, unicast to the asking port (legacy unicast), but on that laptop the answer
+//     did not reach a plain program either (firewall or Windows dropping IPv4 from another range: not to be told apart without admin).
+//     The same question over IPv6 (ff02::fb, port 5353), sent from a socket bound to the adapter's own fe80:: address, WAS answered and
+//     received: no admin, no firewall rule, no Npcap. The answer has PTR / SRV / TXT / AAAA, no A record: the IPv4 address is in the TXT
+//     field ip_address. So every ticked adapter also asks over IPv6 (v6Sources); the firewall hint is only shown when IPv6 finds devices
+//     and IPv4 gets no answer at all (state.answers).
 //   · passive LLDP (System Name = serial number, System Description = "LumiNode4, v2.9.1", management IPv4 + IPv6) needs raw capture
 //     (Npcap on Windows); a plain socket cannot see it, so LLDP is still read from the devices that were found (GET /api/lldp/neighbor).
 import dgram from 'node:dgram';
@@ -34,7 +40,7 @@ const ip2n = s => s.split('.').reduce((n, o) => n * 256 + Number(o), 0) >>> 0;
 const n2ip = n => [24, 16, 8, 0].map(b => (n >>> b) & 255).join('.');
 const base24 = ip => ip.slice(0, ip.lastIndexOf('.'));
 const LUMI = /luminex|gigacore|lumi\s?node|lumi\s?core/i;       // Araneo itself is not a device to configure
-const LUMI_OEM = 10716;                                          // the "OEM" a LumiNode 4 reports in /api/deviceinfo (measured); assumed to be its Art-Net OEM code too: a node renamed to "ID:24" is still recognised
+const LUMI_OEM = 10716;                                          // the OEM code of a LumiNode 4, in /api/deviceinfo and in its ArtPollReply (both measured; other models not): a node renamed to "ID:24" is still recognised
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 
 async function pool(list, n, fn){ let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while(i < list.length){ const x = list[i++]; try { await fn(x); } catch {} } })); }
@@ -116,6 +122,20 @@ export function eui64(mac){
   return 'fe80::' + [(b[0] << 8) | b[1], (b[2] << 8) | 0xff, 0xfe00 | b[3], (b[4] << 8) | b[5]].map(x => x.toString(16)).join(':');
 }
 
+// per ticked adapter its own IPv6 link-local address: an mDNS question over IPv6 is sent from it (bind) to ff02::fb on that link (to)
+//   [{ adapter, zone, bind: 'fe80::…%zone', to: 'ff02::fb%zone', iface: '::%zone' }]  zone = the interface number on Windows, the name elsewhere
+export function v6Sources(adapterNames, ifaces = os.networkInterfaces(), platform = process.platform){
+  const out = [];
+  for(const [name, list] of Object.entries(ifaces || {})){
+    if(adapterNames && !adapterNames.includes(name)) continue;
+    const l = (list || []).find(x => (x.family === 'IPv6' || x.family === 6) && /^fe80:/i.test(x.address || '') && !x.internal);
+    if(!l) continue;
+    const zone = platform === 'win32' ? String(l.scopeid) : name;
+    if(V6_LINK_LOCAL.test(`fe80::1%${zone}`)) out.push({ adapter: name, zone, bind: `${String(l.address).split('%')[0]}%${zone}`, to: `ff02::fb%${zone}`, iface: `::%${zone}` });
+  }
+  return out;
+}
+
 // ---- LLDP: what GET /api/lldp/neighbor says (GigaCore: per port the system name, description, management address, MAC; the LumiNode answers the same path) ----
 const txt = v => (v == null ? '' : String(Array.isArray(v) ? v.join(',') : v));
 export function parseNeighbors(data){
@@ -134,18 +154,18 @@ export function parseNeighbors(data){
 //   onSeen(dev)     a device was found, found again after it was gone, or learned something new:
 //                   { ip, kind: lumi | gigacore | unknown, name, longName, model, version, auth, via: [sweep|mdns|lldp|artnet], reach, gone, from?, port? }
 //   onGone(ip)      a device stopped answering
-//   onState(state)  { running, mode, adapters, heard: [adapter names a Luminex answer came in on], mdns, sweep: { round, done, total }, found, errors }
+//   onState(state)  { running, mode, adapters, heard: [adapter names a Luminex answer came in on], answers: { v4, v6 } (Luminex answers received), mdns, sweep: { round, done, total }, found, errors }
 //   mode            luminex = ask the devices (mDNS, Art-Net, LLDP) and only sweep the own /24 while nothing was found · range = only the sweep · both
-export function createWatcher({ getAdapters = async () => [], range = '', mode = 'both', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
+export function createWatcher({ getAdapters = async () => [], range = '', mode = 'both', user, pass, https: useTls = false, seed = [], identify = luminexIdentify, zonesOf = linkLocalZones, v6Of = v6Sources, onSeen = () => {}, onGone = () => {}, onState = () => {} } = {}){
   const port = useTls ? 443 : 80, creds = { user, pass, https: useTls };
   const ask = mode !== 'range', sweepAll = mode !== 'luminex';
   let nets = [], stopped = true, mdnsSock = null, mdnsListen = false, lldpTimer = null;
-  const known = new Map(), ignored = new Map(), busy = new Set(), timers = new Set(), joined = new Set(), artSocks = new Map();
-  const st = { running: false, mode, adapters: [], heard: [], mdns: 'off', sweep: { round: 0, done: 0, total: 0 }, found: 0, errors: [] };
+  const known = new Map(), ignored = new Map(), busy = new Set(), timers = new Set(), joined = new Set(), artSocks = new Map(), v6Socks = new Map();
+  const st = { running: false, mode, adapters: [], heard: [], answers: { v4: 0, v6: 0 }, mdns: 'off', sweep: { round: 0, done: 0, total: 0 }, found: 0, errors: [] };
   const heard = adapter => { if(adapter && !st.heard.includes(adapter)){ st.heard.push(adapter); emitState(); } };
 
   let lastEmit = 0, emitTimer = null;
-  const send = () => { try { onState({ ...st, sweep: { ...st.sweep }, adapters: st.adapters.slice(), heard: st.heard.slice(), errors: st.errors.slice() }); } catch {} };
+  const send = () => { try { onState({ ...st, sweep: { ...st.sweep }, adapters: st.adapters.slice(), heard: st.heard.slice(), answers: { ...st.answers }, errors: st.errors.slice() }); } catch {} };
   const emitState = () => { const now = Date.now(); if(now - lastEmit >= 500){ lastEmit = now; send(); } else if(!emitTimer){ emitTimer = setTimeout(() => { timers.delete(emitTimer); emitTimer = null; lastEmit = Date.now(); send(); }, 500); timers.add(emitTimer); } };
   const err = (src, e) => { const m = `${src}: ${e?.message || e}`; if(!st.errors.includes(m)){ st.errors.push(m); if(st.errors.length > 6) st.errors.shift(); emitState(); } };
   const rest = ms => new Promise(r => { const t = setTimeout(() => { timers.delete(t); r(); }, ms); timers.add(t); });
@@ -223,12 +243,17 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
   }
 
   // ---- multicast DNS ----
-  function onMdns(msg, rinfo){
+  function onMdns(msg, rinfo, v6 = null){
     const rr = dnsParse(msg); if(!rr) return;
     const host = new Map(); for(const r of rr) if(r.type === 1) host.set(r.data, r.name.replace(/\.local$/i, ''));
     const about = rr.filter(r => r.type === 12 || r.type === 33).map(r => `${r.name} ${typeof r.data === 'string' ? r.data : r.data?.target || ''}`).concat(rr.filter(r => r.type === 16).flatMap(r => r.data)).join(' ');
     const la = luminexAnswer(rr);
-    if(la){ check(la.ipv4, 'mdns', { name: la.name || la.product, desc: `${la.product} ${about}`, info: la }).catch(() => {}); return; }
+    if(la){
+      if(v6){ st.answers.v6++; heard(v6.adapter); } else st.answers.v4++;
+      emitState();
+      check(la.ipv4, 'mdns', { name: la.name || la.product, desc: `${la.product} ${about}`, info: la }).catch(() => {}); return;
+    }
+    if(v6) return;
     for(const ip of new Set([rinfo.address, ...host.keys()])) check(ip, 'mdns', { name: host.get(ip) || '', desc: about }).catch(() => {});
   }
   async function startMdns(){
@@ -250,12 +275,32 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
     };
     ask(); timers.add(setInterval(ask, 20000));
   }
+  // the same question over IPv6, one socket per ticked adapter bound to its fe80:: address (see the measurement at the top)
+  const openV6 = x => new Promise(res => {
+    const sock = dgram.createSocket({ type: String(x.bind).includes(':') ? 'udp6' : 'udp4', reuseAddr: true });
+    sock.once('error', e => { try { sock.close(); } catch {} err(`mDNS IPv6 ${x.adapter}`, e); res(null); });
+    sock.bind(0, x.bind, () => {
+      sock.removeAllListeners('error'); sock.on('error', e => err(`mDNS IPv6 ${x.adapter}`, e));
+      if(x.iface) try { sock.setMulticastInterface(x.iface); } catch {}
+      sock.on('message', (msg, rinfo) => onMdns(msg, rinfo, x)); res(sock);
+    });
+  });
+  async function startMdns6(){
+    const ask = async () => {
+      let list = []; try { list = v6Of([...new Set(nets.map(n => n.adapter))]); } catch(e){ err('mDNS IPv6', e); }
+      const want = new Map(list.map(x => [x.bind, x]));
+      for(const [k, v] of v6Socks) if(!want.has(k)){ try { v.sock.close(); } catch {} v6Socks.delete(k); }
+      for(const [k, x] of want) if(!v6Socks.has(k)){ const sock = await openV6(x); if(stopped){ try { sock?.close(); } catch {} return; } if(sock) v6Socks.set(k, { sock, x }); }
+      for(const { sock, x } of v6Socks.values()) sock.send(dnsQuery('_luminex._tcp.local'), x.port || 5353, x.to, e => { if(e) err(`mDNS IPv6 ${x.adapter}`, e); });
+    };
+    await ask(); timers.add(setInterval(() => ask().catch(e => err('mDNS IPv6', e)), 20000));
+  }
 
   // ---- Art-Net: one socket per ticked adapter, bound to its own address (see the measurement at the top) ----
   function onArt(msg, adapter){
     if(opOf(msg) !== OP.PollReply) return;
     const p = parsePollReply(msg); if(!p?.ip) return;
-    heard(adapter);
+    st.answers.v4++; heard(adapter);
     const mac = p.mac && p.mac !== '00:00:00:00:00:00' ? p.mac : '', v6 = eui64(mac);
     check(p.ip, 'artnet', { name: p.shortName, desc: p.longName, oem: p.oem, info: mac ? { mac, v6 } : undefined }).catch(() => {});
   }
@@ -329,7 +374,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
     for(const d of seed || []) if(d?.ip && !known.has(d.ip)) known.set(d.ip, { dev: { ...d }, vias: new Set(d.via || []), misses: 0, last: Date.now(), reach: d.reach !== false });
     st.found = known.size;
     const ready = refreshNets();
-    if(ask) ready.then(() => { if(stopped) return; startMdns().catch(e => err('mDNS', e)); startArtnet().catch(e => err('Art-Net', e)); });
+    if(ask) ready.then(() => { if(stopped) return; startMdns().catch(e => err('mDNS', e)); startMdns6().catch(e => err('mDNS IPv6', e)); startArtnet().catch(e => err('Art-Net', e)); });
     timers.add(setInterval(() => heartbeat().catch(e => err('heartbeat', e)), 5000));
     if(ask) timers.add(setInterval(() => lldpWalk().catch(e => err('LLDP', e)), 20000));
     fastLoop(ready).catch(e => err('scan', e)); if(sweepAll) slowLoop(ready).catch(e => err('scan', e));
@@ -340,6 +385,7 @@ export function createWatcher({ getAdapters = async () => [], range = '', mode =
     for(const t of timers){ clearTimeout(t); clearInterval(t); } timers.clear();
     try { mdnsSock?.close(); } catch {} mdnsSock = null; st.mdns = 'off';
     for(const { sock } of artSocks.values()) try { sock.close(); } catch {} artSocks.clear(); st.heard = [];
+    for(const { sock } of v6Socks.values()) try { sock.close(); } catch {} v6Socks.clear(); st.answers = { v4: 0, v6: 0 };
     send();
   }
   return { start, stop, state: () => st };

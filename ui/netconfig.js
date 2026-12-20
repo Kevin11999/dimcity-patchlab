@@ -59,10 +59,16 @@
   }
 
   // ---------- where to look and how: Settings > Network (one place; here only a line that says it) ----------
-  const netPrefs = () => window.Settings?.get?.().network || { auto:false, adapters:{}, range:'' };
-  const autoOn = () => netPrefs().auto === true;
+  const netPrefs = () => window.Settings?.get?.().network || { mode:'luminex', adapters:{}, range:'' };
+  const netMode = () => (['luminex', 'range', 'both'].includes(netPrefs().mode) ? netPrefs().mode : 'luminex');
+  const autoOn = () => real() && netMode() !== 'range';          // in a browser (simulator) the devices are found with Discover, as before
   let offWatch = null, guard = null, settingsHooked = false;
-  async function refreshNets(){ try { C.nets = real() && window.app.netAdapters ? (await window.app.netAdapters()).filter(a => a.on) : null; } catch { C.nets = null; } }
+  async function refreshNets(){
+    try { C.nets = real() && window.app.netAdapters ? (await window.app.netAdapters()).filter(a => a.on) : null; } catch { C.nets = null; }
+    try { C.fw = real() && window.app.netFirewall ? await window.app.netFirewall() : null; } catch { C.fw = null; }
+  }
+  // the firewall hint only when the cause is clear: answers over IPv6, none over IPv4, and no inbound rule for the app
+  const fwHint = () => !!(C.fw?.applies && !C.fw.ok && netMode() !== 'range' && C.watchState?.answers?.v6 > 0 && !C.watchState.answers.v4);
   function searchLine(){
     const nets = C.nets, p = netPrefs();
     const where = !real() ? t('simulated devices', 'gesimuleerde apparaten')
@@ -70,7 +76,9 @@
       : nets === null ? '…'
       : nets.length ? nets.map(a => `<b>${esc(a.label)}</b> <span class="mono">${esc(a.addresses.map(x => x.address).join(', '))}</span>`).join(' · ')
       : `<span class="nc-bad">${t('no network adapter ticked', 'geen netwerkadapter aangevinkt')}</span>`;
-    return `<div class="nc-via">${I('network', 14)}<span>${t('Searching via', 'Zoekt via')} ${where} · ${autoOn() ? t('automatic', 'automatisch') : t('scan', 'scannen')}</span><button class="sm" data-opennet>${t('Change in Settings', 'Wijzigen in Instellingen')}</button></div>`;
+    const how = { luminex:t('Luminex way', 'Luminex-manier'), range:t('IP range', 'IP-bereik'), both:t('Luminex way + IP range', 'Luminex-manier + IP-bereik') }[netMode()];
+    const fw = fwHint() ? `<div class="su-warn">${I('alert', 13)} ${t('Devices answer over IPv6, but no answer over IPv4 comes in: the Windows Firewall probably drops them (no inbound rule for PatchLab, UDP 6454 / 5353). Devices in another IP range are still read over IPv6. Add the rule in Settings > Network (an administrator account is needed), or ask IT for an inbound rule for “DimCity PatchLab.exe”, UDP 6454 and 5353.', 'Apparaten antwoorden via IPv6, maar via IPv4 komt geen antwoord binnen: de Windows Firewall houdt ze waarschijnlijk tegen (geen inkomende regel voor PatchLab, UDP 6454 / 5353). Apparaten in een ander IP-bereik worden toch via IPv6 uitgelezen. Voeg de regel toe bij Instellingen > Netwerk (een beheerdersaccount is nodig), of vraag IT om een inkomende regel voor “DimCity PatchLab.exe”, UDP 6454 en 5353.')} <button class="sm" data-opennet>${t('Open network settings', 'Netwerkinstellingen openen')}</button></div>` : '';
+    return `<div class="nc-via">${I('network', 14)}<span>${t('Searching via', 'Zoekt via')} ${where} · ${real() ? how : t('scan', 'scannen')}</span><button class="sm" data-opennet>${t('Change in Settings', 'Wijzigen in Instellingen')}</button></div>${fw}`;
   }
   // Automatic: while this page (or the Align tool) is open, the main process keeps looking and tells what it sees (core/netwatch.js)
   const visible = () => App.getMODEL?.()?.ui?.view === 'NETCONFIG' || !!document.getElementById('alRoot');
@@ -80,14 +88,14 @@
     const s = C.watchState; if(!C.watching) return '';
     const ad = (s?.adapters || []).map(a => esc(a.label || a.name)).join(', ') || t('no adapter ticked', 'geen adapter aangevinkt');
     const sw = s?.sweep?.total && s.sweep.done < s.sweep.total ? ` · ${t('looking through the range', 'zoekt door het bereik')} ${Math.round(100 * s.sweep.done / s.sweep.total)}%` : '';
-    return `<i class="nc-pulse"></i>${t('Automatic: listening on', 'Automatisch: luistert op')} ${ad}${sw}`;
+    return `<i class="nc-pulse"></i>${t('Asking the devices on', 'Vraagt de apparaten op')} ${ad}${sw}`;
   }
   const liveUpdate = () => { const el = root?.querySelector?.('#ncLive'); if(el) el.innerHTML = liveHtml(); };
   function startWatch(){
     if(C.watching || !autoOn()) return;
-    C.watching = true; C.watchState = null; if(!C.found) C.found = [...C.dev.keys()];
+    C.watching = true; C.watchState = null; C.watchMode = netMode(); if(!C.found) C.found = [...C.dev.keys()];
     if(real() && window.app.netWatchStart && window.app.onNetWatch){
-      offWatch = window.app.onNetWatch((kind, data) => { if(kind === 'seen') addSeen(data); else if(kind === 'gone') markGone(data.ip); else if(kind === 'state'){ C.watchState = data; liveUpdate(); } });
+      offWatch = window.app.onNetWatch((kind, data) => { if(kind === 'seen') addSeen(data); else if(kind === 'gone') markGone(data.ip); else if(kind === 'state'){ const was = fwHint(); C.watchState = data; if(fwHint() !== was){ paint(); devsChanged(); } else liveUpdate(); } });
       window.app.netWatchStart({ user:C.user, pass:C.pass, https:C.https, seed:seedOf() }).catch(x => { stopWatch(); C.err = String(x.message || x); paint(); });
     } else if(!C.dev.size) discover();                 // outside the desktop app the simulated devices appear at once
     if(!guard) guard = setInterval(() => { if(C.watching && !visible()) stopWatch(); }, 2500);
@@ -235,8 +243,9 @@
   const D = ip => C.dev.get(ip);
   function mk(f){ return { ip:f.ip, v6:f.v6 || '', serial:f.serial || '', mac:f.mac || '', firmware:f.firmware || '', kind:f.kind, name:f.name || '', longName:f.longName || '', model:f.model || '', version:f.version || '', auth:!!f.auth, link:null, cur:null, E:new Map(), NE:new Map(), dev:{}, brush:null, sel:null, tree:null, treeBusy:false, S:new Map(), setOpen:false, setSec:null, setQ:'', busy:false, err:'', note:'', verified:false, step:1, via:f.via || [], from:'', far:null, gone:false }; }
   // how it was found, for the small line under the name
-  const viaName = v => ({ sweep:t('IP scan', 'IP-scan'), mdns:'mDNS', lldp:'LLDP', artnet:'Art-Net' }[v] || v);
-  const viaText = d => [(d.via || []).map(viaName).join(' + '), d.v6 ? t('reached via IPv6', 'bereikt via IPv6') : '', d.serial || '', d.from ? `${t('port', 'poort')} ${d.fromPort ?? '?'} ${t('of', 'van')} ${d.from}` : ''].filter(Boolean).join(' · ');
+  const viaName = v => ({ sweep:t('via IP scan', 'via IP-scan'), mdns:'via mDNS', lldp:'via LLDP', artnet:'via Art-Net' }[v] || v);
+  const viaTags = d => (d.via || []).map(v => ` <span class="tag" title="${t('How PatchLab found this device', 'Hoe PatchLab dit apparaat vond')}">${esc(viaName(v))}</span>`).join('');
+  const viaText = d => [d.v6 ? t('reached via IPv6', 'bereikt via IPv6') : '', d.serial || '', d.from ? `${t('port', 'poort')} ${d.fromPort ?? '?'} ${t('of', 'van')} ${d.from}` : ''].filter(Boolean).join(' · ');
   const isSw = d => d.kind === 'gigacore';
   const ports = d => (isSw(d) ? api.portRows(d.cur) : d.cur.ports);
   // what the ports look like with the pending changes on top
@@ -880,7 +889,7 @@
     const status = d.busy ? `<span class="tag">${t('working…', 'bezig…')}</span>` : d.gone ? `<span class="tag red">${t('offline', 'offline')}</span>` : d.far ? `<span class="tag yellow">${t('other IP range', 'ander IP-bereik')}</span>` : d.moved ? `<span class="tag yellow">${t('moved', 'verhuisd')}</span>` : d.err ? `<span class="tag red" title="${esc(d.err)}">${t('error', 'fout')}</span>` : d.kind === 'unknown' ? `<span class="tag yellow">${t('login needed', 'login nodig')}</span>` : !d.cur ? `<span class="tag">${t('not read', 'niet gelezen')}</span>` : n ? `<span class="tag yellow">${n} ${t('changes', 'wijzigingen')}</span>` : d.verified ? `<span class="tag green">${t('sent and checked', 'verstuurd en gecontroleerd')}</span>` : `<span class="tag green">${t('up to date', 'actueel')}</span>`;
     const opts = planItems().filter(x => x.kind === (isSw(d) ? 'sw' : 'nd') && (x.id === d.link || (canLink(d, x) && ![...C.dev.values()].some(o => o.link === x.id))));
     const head = `<div class="nc-head" data-toggle="${esc(d.ip)}"><span class="nc-chev ${open ? 'open' : ''}">${I('chevronRight', 14)}</span><span class="nc-ic ${d.kind}">${I(ico, 18)}</span>
-      <span class="nc-title"><b>${esc(d.name || d.model || d.ip)}</b><small>${esc(d.ip)} · ${esc(d.kind === 'gigacore' ? (d.model || 'GigaCore') : `LumiNode${d.version ? ' ' + d.version : ''}`)}${d.cur ? ` · ${isSw(d) ? d.cur.ports.length + ' ' + t('ports', 'poorten') : d.cur.ports.length + ' DMX'}` : ''}${viaText(d) ? ' · ' + esc(viaText(d)) : ''}</small></span>
+      <span class="nc-title"><b>${esc(d.name || d.model || d.ip)}</b><small>${esc(d.ip)} · ${esc(d.kind === 'gigacore' ? (d.model || 'GigaCore') : `LumiNode${d.version ? ' ' + d.version : ''}`)}${d.cur ? ` · ${isSw(d) ? d.cur.ports.length + ' ' + t('ports', 'poorten') : d.cur.ports.length + ' DMX'}` : ''}${viaText(d) ? ' · ' + esc(viaText(d)) : ''}${viaTags(d)}</small></span>
       ${d.kind === 'unknown' ? '' : `<select class="nc-link" data-link="${esc(d.ip)}" title="${t('Which switch or node of the plan this is', 'Welke switch of node uit het plan dit is')}"><option value="">${t('not linked to the plan', 'niet gekoppeld aan het plan')}</option>${opts.map(x => `<option value="${esc(x.id)}" ${x.id === d.link ? 'selected' : ''}>${esc(linkLabel(x))}</option>`).join('')}</select>`}
       ${status}${driftTag(d, n)}${d.gone && !d.busy ? `<button class="sm ghost" data-rmdev="${esc(d.ip)}" title="${esc(t('Remove this offline device from the list', 'Haal dit offline apparaat uit de lijst'))}">${I('x', 13)}</button>` : ''}</div>`;
     if(!open) return `<div class="nc-card">${head}</div>`;
@@ -1027,7 +1036,7 @@
   async function render(){
     root = App.$('#lkDetail'); if(!root) return;
     await load().catch(() => {});
-    if(!settingsHooked && window.Settings?.onChange){ settingsHooked = true; window.Settings.onChange(() => { refreshNets().then(() => { if(visible()) paint(); }); if(visible()) ensureWatch(); else if(!autoOn()) stopWatch(); }); }
+    if(!settingsHooked && window.Settings?.onChange){ settingsHooked = true; window.Settings.onChange(() => { refreshNets().then(() => { if(visible()) paint(); }); if(C.watchMode && C.watchMode !== netMode()) restartWatch(); if(visible()) ensureWatch(); else if(!autoOn()) stopWatch(); }); }
     await refreshNets(); paint(); ensureWatch();
   }
   window.NetConfig = { addSeen, markGone, removeDev, removeGone, mergeTwins, planDiff, canLink, misfit, moveWarnings, addAddresses, fixMoved, fixFar, render, state:C, discover, readDev, opsOf, fillFromPlan, applyBrush, planItems, wantSwitch, wantNode, transport, dev:D, applyDevs, autoLink, real, changeCount, netPending, searchLine, ensureWatch, restartWatch, refreshNets };

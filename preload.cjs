@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('app', {
   netAdapters: () => ipcRenderer.invoke('netAdapters'),
   netWatchStart: (req) => ipcRenderer.invoke('netWatchStart', req),
   netWatchStop: () => ipcRenderer.invoke('netWatchStop'),
+  netFirewall: () => ipcRenderer.invoke('netFirewall'),
+  netFirewallAdd: () => ipcRenderer.invoke('netFirewallAdd'),
   onNetWatch: (cb) => {
     const on = ['netWatchSeen', 'netWatchGone', 'netWatchState'].map(ch => { const h = (_e, d) => cb(ch.slice(8).toLowerCase(), d); ipcRenderer.on(ch, h); return [ch, h]; });
     return () => on.forEach(([ch, h]) => ipcRenderer.removeListener(ch, h));

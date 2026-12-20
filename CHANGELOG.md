@@ -4,6 +4,16 @@
 
 All notable changes to DimCity PatchLab. The entry of a version is also the text of its GitHub release.
 
+## 0.24.1 — 2026-12-20
+
+- Fixed: a device whose IP address was changed by hand is recognised by its MAC address / serial number and stays one entry, with its link to the plan and your changes.
+
+<details><summary>Nederlands</summary>
+
+- Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd wordt herkend aan zijn MAC-adres / serienummer en blijft één item, met zijn koppeling aan het plan en je wijzigingen.
+
+</details>
+
 ## 0.24.0 — 2026-12-20
 
 - New: devices are found the Luminex way by default (an Art-Net poll per ticked adapter, mDNS, LLDP; the IP scan only as a fallback), also in another IP range (read over IPv6), with a choice in Settings > Network (Luminex way / IP range / both), a label per device with how it was found, and a button for the Windows Firewall rule.

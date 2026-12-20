@@ -738,6 +738,9 @@ Every request becomes a GitHub issue, so you can follow what happens with it.
 <a id="whats-new"></a>
 ## What's new
 
+### Version 0.24.1 — 2026-12-20
+- Fixed: a device whose IP address was changed by hand is recognised by its MAC address / serial number and stays one entry, with its link to the plan and your changes.
+
 ### Version 0.24.0 — 2026-12-20
 - New: devices are found the Luminex way by default (an Art-Net poll per ticked adapter, mDNS, LLDP; the IP scan only as a fallback), also in another IP range (read over IPv6), with a choice in Settings > Network (Luminex way / IP range / both), a label per device with how it was found, and a button for the Windows Firewall rule.
 
@@ -1791,6 +1794,9 @@ Elk verzoek wordt een GitHub-issue, zodat je kunt volgen wat ermee gebeurt.
 
 <a id="whats-new-nl"></a>
 ## Wat is er nieuw
+
+### Versie 0.24.1 — 2026-12-20
+- Opgelost: een apparaat waarvan het IP-adres met de hand is veranderd wordt herkend aan zijn MAC-adres / serienummer en blijft één item, met zijn koppeling aan het plan en je wijzigingen.
 
 ### Versie 0.24.0 — 2026-12-20
 - Nieuw: apparaten worden standaard op de Luminex-manier gevonden (een Art-Net-poll per aangevinkte adapter, mDNS, LLDP; de IP-scan alleen als terugval), ook in een ander IP-bereik (uitgelezen via IPv6), met een keuze bij Instellingen > Netwerk (Luminex-manier / IP-bereik / beide), een label per apparaat met hoe het gevonden is, en een knop voor de Windows Firewall-regel.
